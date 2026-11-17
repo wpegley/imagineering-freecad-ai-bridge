@@ -96,7 +96,7 @@ on another machine still answers `memory_recall()`.
 
 ## Install
 
-Copy `001_AI_Bridge_5.0.21.FCMacro` into your FreeCAD macro directory
+Copy `001_AI_Bridge_5.0.35.FCMacro` into your FreeCAD macro directory
 and run it. The I/O directory is created under FreeCAD's own per-version
 app-data path; nothing is written outside it unless you point the
 Locations tab somewhere else.
@@ -120,6 +120,34 @@ Each command runs in a **fresh scope** — nothing persists between them,
 so every command re-imports what it needs and starts with
 `doc = App.ActiveDocument`. Read `ai_output_results.jsonl` back and
 confirm you got a result; appending and walking away proves nothing.
+
+Every command you send gets a reply carrying its `id` — including the
+ones the Bridge will not run: an unknown `type` (`unknown_verb`), a line
+that is not valid JSON (`bad_params`, when its `id` is still readable),
+and an identical command repeated within 30 s (`refused`). Judge success
+by `status` and the reply's content: a command that raised comes back
+with its error, not as a success.
+
+Each reply also carries `report_view`: what FreeCAD printed to its Report
+View while the command ran. If it could not be read, the reply says so
+in `capture_unavailable` rather than showing an empty list.
+
+## Is it ready?
+
+The Bridge window's readiness check runs eight real tests and can fail:
+the poll timer is ticking, the inbox has been read, every command read
+has been answered, `import os` is refused, a real box is built and
+measured, a Report View marker is read back, the reply file is writable,
+and the learning store loads. Any failure reads **NOT READY** and names
+the test. An agent can run the same checks with
+`App.run_readiness_checks()`.
+
+## The project log in the tree
+
+A document that has been logged shows **AI Project Log** in the model
+tree, and its icon is a status light: green while it is logging, red
+when it is not (the tooltip says why — paused, off, or set to log with
+no logger running), grey when the Bridge is stopped.
 
 ## What it does not claim
 
@@ -146,6 +174,40 @@ thread until it finishes. The watchdog reports the freeze; it cannot
 stop it.
 
 ## Changes
+
+**5.0.33 – 5.0.35** — The project log is a status light in the model
+tree (see above). It used to be hidden, and only appeared when the tree
+misbehaved. On PySide6 a handle to one of FreeCAD's tree items is valid
+only during the walk that reached it, so the icon is set there and then.
+
+**5.0.32** — A command with an unknown `type`, or a line that is not valid
+JSON, used to get nothing but a Report View warning while the sender
+waited out its timeout. Both now get an error reply.
+
+**5.0.31** — The readiness check tests instead of asserting. It used to
+print four hard-coded `[OK]` lines, and only "folder exists" and "file
+exists" could fail it — it reported ready over three live faults. Success
+replies now always carry `report_view`.
+
+**5.0.28 – 5.0.30** — Report View capture works for the first time on
+FreeCAD 1.1 and 26.3. It hooked `App.Console.AddObserver`, which those
+builds do not have, so every capture had been empty — and the flag saying
+so was dropped before it reached the agent. It now reads the Report View
+panel itself, after letting Qt deliver queued text, and leaves out the
+Bridge's own progress lines. `ai_report_view.jsonl` is written again.
+
+**5.0.27** — A command identical to one sent in the last 30 s was dropped
+without a reply; it now gets a `refused` reply saying when it can run.
+The 30 s window was also only enforced when some other command ran, so
+on a quiet Bridge a repeat minutes later was still dropped.
+
+**5.0.22 – 5.0.26** — Settings that survive a FreeCAD version change.
+FreeCAD keeps them in a per-version folder, so a new version used to
+start with an empty learning database, no toolbar and default
+preferences. The Bridge now finds its learning database and engineering
+catalog in the suite's own folders, rebuilds its toolbar with
+version-free icon paths, and reapplies the operator's standing
+preferences and dock layout at start-up.
 
 **5.0.21** — Fixes a repeating "Access violation" when the project log is
 running and you run a macro that opens a dialog from Macro > Execute.

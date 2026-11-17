@@ -1,10 +1,161 @@
 # -*- coding: utf-8 -*-
-__Version__ = '5.0.21'
+__Version__ = '5.0.35'
 """
 FreeCAD AI Bridge - Industrial Grade Edition
 Author: Imagineering (built with Claude Code)
-Version: 5.0.21 - Imagineering Edition (Ollama / Local AI)
-Date: 2026-11-11
+Version: 5.0.35 - Imagineering Edition (Ollama / Local AI)
+Date: 2026-11-17
+
+CHANGES IN v5.0.35 (2026-11-17) - THE REAL CAUSE OF THE DARK TREE LIGHT:
+======================================
+5.0.34's diagnosis (FreeCAD rebuilding the item on itemChanged) was wrong.
+Measured on 26.3 / PySide6: a Python handle to one of FreeCAD's tree items
+is valid only during the walk that reached it - returned in a list it is
+already "deleted" (shiboken isValid False; not owned by Python, so
+FreeCAD's item itself is untouched). That holds for QTreeWidgetItemIterator
+and for child() walks alike. _visit_tree_items() now paints each item in
+place during the walk. Verified by grabbing the tree viewport: 80 green
+pixels drawn at the log item, still there 2.5 s and a refresh later.
+The signal blocking and once-per-error reporting from 5.0.34 stay.
+
+CHANGES IN v5.0.34 (2026-11-17) - THE TREE LIGHT ACTUALLY LIGHTS:
+======================================
+5.0.33's light never showed live. item.setIcon() emits itemChanged; FreeCAD's
+tree rebuilds the item in response, discarding the icon and deleting the
+item under the following setToolTip() ("Internal C++ object already
+deleted"). A bare 'except: pass' hid that on every 2 s refresh. Now the
+tree's signals are blocked for the two writes, and a failure is printed to
+the Report View once per distinct error instead of swallowed.
+
+CHANGES IN v5.0.33 (2026-11-17) - THE PROJECT LOG IS A STATUS LIGHT IN THE TREE:
+======================================
+Operator request. The log's VarSet ("AI Project Log") was hidden from the
+tree; it only appeared when the tree glitched. It is now always shown, and
+its tree icon is a light:
+  - green  logging: set to log AND the logger is running (observer
+           installed, writer thread alive)
+  - red    not logging - paused, off, or set to log with no logger
+           running (the saved flag says yes, nothing is written). Tooltip
+           gives the reason.
+  - grey   the Bridge is stopped, so nothing is checking.
+Only documents that have ever been logged carry the object. Refreshed every
+2 s (re-applies after reopen/undo rebuilds the tree), set grey on stop.
+App::VarSet's C++ view provider ignores a Python getIcon() (measured on
+26.3), so the icon is set on the tree item; it survives recompute and
+property changes. Making a previously hidden object visible changes a view
+property once, which can mark that document modified.
+
+CHANGES IN v5.0.32 (2026-11-17) - UNKNOWN AND UNREADABLE COMMANDS ANSWER:
+======================================
+Found by the new readiness check 3 on its first live run: a command whose
+'type' the Bridge does not dispatch (typo, or a verb from a newer client)
+got only a Report View warning - no reply, so the sender timed out.
+  - Unknown type now replies status 'error', code 'unknown_verb', listing
+    the accepted types (_KNOWN_COMMAND_TYPES - keep it in step with the
+    dispatch chain).
+  - A line that is not valid JSON now replies code 'bad_params' when its
+    id can still be read out of the broken text. With no readable id there
+    is no one to answer; the warning stays.
+
+CHANGES IN v5.0.31 (2026-11-17) - THE READINESS CHECK TESTS THINGS:
+======================================
+Audit of the Production Readiness Check (run_auto_verification): it printed
+"SYSTEM READY FOR PRODUCTION USE" on every run because it could not do
+anything else.
+  - [3/7] Security and [4/7] Reliability were four hard-coded "[OK]" strings.
+    Nothing was tested.
+  - Of the rest, only "I/O folder exists" and "input file exists" could fail
+    the verdict. A stopped monitor, a missing health file or a broken
+    learning store were printed but never changed the verdict.
+  - "Monitoring ACTIVE" read a flag, not whether the poll timer was ticking.
+  - "Input: N bytes" and "N patterns learned" are sizes, not capabilities.
+It said READY all day on 2026-11-17 while the helper wrote to the wrong
+folder, duplicates vanished unanswered, and Report View capture was dead.
+
+run_readiness_checks() replaces it. Each check exercises the real path:
+  1. Command polling   - poll timer ticked recently, not just a flag
+  2. Inbox read        - reader position vs inbox size, and for how long
+  3. Every command answered - each read command (15s+ old) has a reply;
+                         the only check that catches a silent drop
+  4. Sandbox           - 'import os' must actually be refused
+  5. Execution         - real Part box through the executor, volume 6000
+                         (skipped, WARN, if called inside a command: the
+                         executor lock is not reentrant)
+  6. Report View capture - print a marker, read it back
+  7. Reply file        - exists and writable
+  8. Learning store    - informational WARN only
+Verdict: any FAIL -> NOT READY naming the checks; WARN -> READY WITH
+WARNINGS; only all-pass says READY. Also exposed as
+FreeCAD.run_readiness_checks() for the console and remote agents.
+
+Also: successful replies now always carry report_view. It was attached only
+when message_count > 0, which also dropped capture_unavailable.
+
+NOT changed, noted: run_system_test() (the 20+ test self-test) calls the
+executor directly, so it proves FreeCAD and the executor work but never
+touches the channel (inbox, registration, dedup, replies). It cannot see the
+class of bug found today; readiness check 3 can.
+
+CHANGES IN v5.0.30 (2026-11-17) - THE BRIDGE'S OWN ECHO NO LONGER LEAKS:
+======================================
+Live test on 5.0.29: a multi-line command's report_view contained lines of
+the command itself ("b = Part.makeBox(10, 20, 30)"). The Bridge prints
+"[EXEC] Executing: <first 50 chars>" just before capture starts; that text
+was still queued for the panel when start() took its mark, so it arrived
+inside the capture window. Line one carries [EXEC] and was filtered; the
+continuation lines did not. start() now flushes the queue before marking
+(shared _pump(), also used by stop()).
+
+CHANGES IN v5.0.29 (2026-11-17) - PUMP THE QUEUE BEFORE READING THE PANEL:
+======================================
+5.0.28 read the Report View panel correctly but too early. FreeCAD queues
+console text to the panel through the Qt event loop, so the command's lines
+were not there yet: live, every capture returned message_count 0 with
+capture_method report_view_widget. (The isolated probe passed only because
+it called Gui.updateGui() itself.) stop() now pumps the event queue
+(excluding user input) before reading.
+
+CHANGES IN v5.0.28 (2026-11-17) - THE REPORT VIEW IS ACTUALLY READ:
+======================================
+Report View capture - one of the Bridge's founding jobs - has returned
+nothing on every current build. _ConsoleCapture hooked App.Console.AddObserver,
+which does not exist on FreeCAD 1.1 or 26.3. v3.4.6 added a
+capture_unavailable flag for that, but capture_report_view_state() rebuilt
+its reply without the flag, so every result still said message_count 0 - read
+by agents as "the command printed nothing". ai_report_view.jsonl was created
+at startup and never written.
+
+  - _ConsoleCapture now reads the Report View panel itself (the QTextEdit
+    named "Report view"): it remembers where the text ended before the
+    command and returns what was appended after, FreeCAD's own messages
+    included. Recovers if the panel is cleared or trimmed mid-command.
+    The Bridge's own [EXEC]/[REGISTER]/... progress lines are filtered out.
+  - Lines are sorted into messages / warnings / errors by their text (the
+    panel's colour is not read), so treat that split as a hint.
+  - The console observer is kept only as a fallback for a build that has it.
+    With neither (headless), capture_unavailable says why.
+  - capture_unavailable and capture_method now reach the client, and
+    run_macro always attaches its report_view instead of only when non-empty.
+  - ai_report_view.jsonl gets one line per command, tagged with command_id
+    and agent_id, capped at ~2 MB.
+
+CHANGES IN v5.0.27 (2026-11-17) - A SKIPPED DUPLICATE NOW ANSWERS:
+======================================
+The 30-second content-hash dedup dropped a repeated command with only a
+Report View warning. Nothing reached the output file, so the sender waited
+out its timeout and reported "is the bridge running?" - while the bridge was
+fine. Found live: a helper re-sent an identical test command and timed out.
+
+The content-hash skip now writes a reply for that command id:
+status 'error', code 'refused', type 'duplicate_skipped', with the seconds
+since the identical command ran and how to get it run (change the text, or
+wait out the window). The ID-based skip stays silent on purpose: that id
+already has its own reply, and a second one would be a contradicting answer.
+
+Second defect, same path: is_command_hash_recent() never looked at the time.
+Old hashes were pruned only when ANOTHER command was marked processed, so on
+a quiet bridge the same text sent five minutes later was still dropped. The
+window is now checked on lookup (command_hash_age, DUPLICATE_WINDOW_S = 30).
 
 CHANGES IN v3.4.6 (2026-11-01) - ONE BAD COMMAND NO LONGER WEDGES THE BRIDGE:
 ======================================
@@ -508,8 +659,8 @@ NOTE: These are REFERENCE resources. AI should not create/modify library
 __Name__ = 'AI Bridge - Self-Learning & Self-Healing'
 __Comment__ = 'The AI Bridge: lets an external AI agent drive this FreeCAD session over a JSONL command channel, with a live activity view, learning store and local Ollama support'
 __Author__ = 'Imagineering'
-__Version__ = '5.0.21'
-__Date__ = '2026-11-11'
+__Version__ = '5.0.35'
+__Date__ = '2026-11-17'
 __License__ = 'MIT'
 __Web__ = ''
 __Wiki__ = ''
@@ -1144,7 +1295,7 @@ _self_healing = None
 
 class Config:
     """Production-ready configuration with safe defaults"""
-    VERSION = "5.0.21"  # SINGLE SOURCE OF TRUTH for the Bridge version
+    VERSION = "5.0.35"  # SINGLE SOURCE OF TRUTH for the Bridge version
     #                    user-facing string (TTS, GUI title, console banner)
     #                    derives from this. Bump ONLY here.
     #                    3.3.0: Imagineering GUI rebrand. Prev 3.2.0: self-learning
@@ -1339,7 +1490,7 @@ def _cfg_get(key, default=""):
     """One value out of ai_config.json. Never raises; '' when absent."""
     try:
         if os.path.exists(AI_CONFIG_FILE):
-            with open(AI_CONFIG_FILE, "r", encoding="utf-8") as fh:
+            with open(AI_CONFIG_FILE, "r", encoding="utf-8-sig") as fh:
                 return (json.load(fh) or {}).get(key, default) or default
     except BaseException:
         pass
@@ -1352,7 +1503,7 @@ def _cfg_set(key, value):
     try:
         cfg = {}
         if os.path.exists(AI_CONFIG_FILE):
-            with open(AI_CONFIG_FILE, "r", encoding="utf-8") as fh:
+            with open(AI_CONFIG_FILE, "r", encoding="utf-8-sig") as fh:
                 cfg = json.load(fh) or {}
         if value:
             cfg[key] = value
@@ -1409,7 +1560,44 @@ def library_dirs():
         found = _tech_data_dir()
         out = [found] if found else [
             os.path.join(App.getUserAppDataDir(), "AI_Library")]
+    # v5.0.24: durable libraries are found, not configured. ai_config.json
+    # lives in the PER-VERSION AppData folder, so anything only listed there
+    # vanishes on the next FreeCAD version (the same trap that emptied the
+    # learning database in 26.3 RC3). The engineering design catalog
+    # (HQ/41_AI_Bridge/40_Knowledge/Engineering) is appended whenever it
+    # exists; configured folders keep their order and priority.
+    for extra in _durable_library_dirs():
+        if os.path.normcase(extra) not in {os.path.normcase(p) for p in out}:
+            out.append(extra)
     return out
+
+
+def _durable_library_dirs():
+    """Library folders that exist on this machine regardless of config."""
+    found = []
+    try:
+        eng = os.path.join(os.path.expanduser("~"), "Desktop", "HQ", "41_AI_Bridge",
+                           "40_Knowledge", "Engineering")
+        if os.path.isfile(os.path.join(eng, "catalog.json")):
+            found.append(os.path.normpath(eng))
+    except BaseException:
+        pass
+    return found
+
+
+def engineering_catalog():
+    """The eng_catalog module (search/read over the operator's design
+    spreadsheets), or None when the catalog is not on this machine."""
+    for d in _durable_library_dirs():
+        if os.path.isfile(os.path.join(d, "eng_catalog.py")):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+            try:
+                import eng_catalog
+                return eng_catalog
+            except BaseException:
+                return None
+    return None
 
 
 def library_file(name, *parts):
@@ -3596,8 +3784,23 @@ def get_learning_dir():
     except BaseException:
         pass
 
-    # Default to subdirectory in FreeCAD user data
-    return os.path.join(App.getUserAppDataDir(), "AI_Learning")
+    # v5.0.22: the suite's own database BEFORE the per-version default.
+    # App.getUserAppDataDir() is .../FreeCAD/v26-3/, a NEW empty folder on
+    # every FreeCAD version. 26.3 RC3 started with "0 patterns learned"
+    # because it fell through to that folder while the real database sat in
+    # Macro_03/Technical_Data/AI_Learning. A bridge must repair, never default.
+    try:
+        durable = os.path.join(_tech_data_dir(), "AI_Learning") if _tech_data_dir() else ""
+        if durable and os.path.isfile(os.path.join(durable, "AI_Learning_Database.json")):
+            return durable
+    except BaseException:
+        pass
+    _fallback = os.path.join(App.getUserAppDataDir(), "AI_Learning")
+    App.Console.PrintWarning(
+        "AI Bridge: no learning database found in the suite or config - "
+        "using the PER-VERSION folder %s. It will NOT carry over to the next "
+        "FreeCAD version. Set learning_dir in the Locations tab.\n" % _fallback)
+    return _fallback
 
 # AI Agent I/O Configuration
 AI_IO_DIR = get_ai_io_dir()
@@ -3806,10 +4009,25 @@ class MonitorState:
         with self._lock:
             return command_id in self._processed_command_ids
     
+    DUPLICATE_WINDOW_S = 30
+
+    def command_hash_age(self, command_hash):
+        """Seconds since identical content last ran, or None if outside the window.
+
+        v5.0.27: the window is checked HERE. Before, an old hash was only pruned
+        when some other command was marked processed, so on a quiet bridge the
+        same text sent minutes apart was still dropped as a 'recent' duplicate.
+        """
+        with self._lock:
+            t = self._recent_command_hashes.get(command_hash)
+            if t is None:
+                return None
+            age = (datetime.now() - t).total_seconds()
+            return age if age < self.DUPLICATE_WINDOW_S else None
+
     def is_command_hash_recent(self, command_hash):
         """Check if command content hash was recently processed (prevents duplicate execution of same command)"""
-        with self._lock:
-            return command_hash in self._recent_command_hashes
+        return self.command_hash_age(command_hash) is not None
     
     def mark_command_processed(self, command_id, command_hash=None, flush_immediate=True):
         """Mark command ID as processed with immediate flush option and track hash"""
@@ -3822,7 +4040,7 @@ class MonitorState:
                 # Clean old hashes — 30 second window (not 5 min!)
                 # A 5-min window silently drops legitimate repeated commands
                 # like recompute(), fitAll(), or iterative adjustments.
-                cutoff = datetime.now() - timedelta(seconds=30)
+                cutoff = datetime.now() - timedelta(seconds=self.DUPLICATE_WINDOW_S)
                 self._recent_command_hashes = {
                     h: t for h, t in self._recent_command_hashes.items()
                     if t > cutoff
@@ -3889,6 +4107,7 @@ _ai_heartbeat_timer = None
 _ai_buffer_flush_timer = None
 _ai_health_check_timer = None
 _ai_status_timer = None
+_ai_logstatus_timer = None
 _quiet_mode = True
 
 # Result buffer with lock
@@ -5239,7 +5458,10 @@ def write_comprehensive_report_for_ai(result, command, command_id, agent_id=None
             "command_preview": command[:200] + "..." if len(command) > 200 else command
         }
         # Include Report View and notifications if captured
-        if result.get('report_view', {}).get('message_count', 0) > 0:
+        # v5.0.31: always attach report_view. Gating on message_count > 0 also
+        # dropped capture_unavailable, so "could not read the Report View"
+        # reached the client as no report_view at all.
+        if result.get('report_view'):
             report["report_view"] = result['report_view']
         if result.get('notifications', {}).get('notification_count', 0) > 0:
             report["notifications"] = result['notifications']
@@ -5767,8 +5989,33 @@ def process_ai_commands():
                         continue  # Skip duplicate command
                     
                     # ADDITIONAL CHECK: Skip if exact same command was recently processed (by hash)
-                    if command_hash and _state.is_command_hash_recent(command_hash):
+                    _dup_age = _state.command_hash_age(command_hash) if command_hash else None
+                    if _dup_age is not None:
                         App.Console.PrintWarning(f"[SKIP] Duplicate command detected (same content recently executed)\n")
+                        # v5.0.27: answer the sender. A silent skip left the caller
+                        # waiting out its timeout with no clue the bridge was fine.
+                        # Mark the ID processed so a re-read cannot answer twice.
+                        if command_id:
+                            _state.mark_command_processed(command_id)
+                        _wait_s = max(1, int(_state.DUPLICATE_WINDOW_S - _dup_age) + 1)
+                        skipped = {
+                            'type': 'duplicate_skipped',
+                            'command_id': command_id,
+                            'agent_id': agent_id,
+                            'status': 'error',
+                            'error': {
+                                'code': 'refused',
+                                'message': (
+                                    f"Duplicate skipped: identical command text ran "
+                                    f"{_dup_age:.1f}s ago (window "
+                                    f"{_state.DUPLICATE_WINDOW_S}s). Not executed. "
+                                    f"To run it again, change the text or wait "
+                                    f"{_wait_s}s."),
+                            },
+                            'timestamp': datetime.now().isoformat(),
+                        }
+                        with _result_buffer_lock:
+                            _result_buffer.append(skipped)
                         continue  # Skip duplicate command
                     
                     # CRITICAL: Mark as processed IMMEDIATELY to prevent race conditions
@@ -5805,7 +6052,7 @@ def process_ai_commands():
                             
                             # AUTOMATIC CAPTURE: Do this BEFORE clearing _executing_command flag
                             # to prevent timer from running during capture
-                            report_data = capture_report_view_state()
+                            report_data = capture_report_view_state(command_id, agent_id)
                             result['report_view'] = report_data
                             
                             notification_data = capture_notification_state()
@@ -6160,7 +6407,6 @@ def process_ai_commands():
                                 spec.loader.exec_module(mod)
                                 App.Console.PrintMessage(f"[MACRO] Executed: {_osp.basename(norm_path)}\n")
 
-                                captured = _console_capture.stop()
                                 resp = {
                                     'type': 'macro_result',
                                     'command_id': command_id,
@@ -6168,17 +6414,10 @@ def process_ai_commands():
                                     'macro': _osp.basename(norm_path),
                                     'timestamp': datetime.now().isoformat()
                                 }
-                                # Include captured Report View messages
-                                if captured.get('messages') or captured.get('warnings') or captured.get('errors'):
-                                    resp['report_view'] = {
-                                        'timestamp': datetime.now().isoformat(),
-                                        'message_count': len(captured.get('messages', [])) + len(captured.get('warnings', [])) + len(captured.get('errors', [])),
-                                        'messages': (
-                                            [f"[MSG] {m}" for m in captured.get('messages', [])[-30:]] +
-                                            [f"[WARN] {w}" for w in captured.get('warnings', [])[-10:]] +
-                                            [f"[ERR] {e}" for e in captured.get('errors', [])[-10:]]
-                                        )
-                                    }
+                                # v5.0.28: always attach the capture, empty or not,
+                                # so 'capture_unavailable' is never dropped and an
+                                # empty list means "read it, nothing there".
+                                resp['report_view'] = capture_report_view_state(command_id, agent_id)
                             except Exception as me:
                                 _console_capture.stop()
                                 App.Console.PrintError(f"[MACRO] Failed: {me}\n")
@@ -6198,9 +6437,48 @@ def process_ai_commands():
 
                     else:
                         App.Console.PrintWarning(f"Unknown command type: {command_type}\n")
-                
+                        # v5.0.32: answer it. A typo'd or newer verb used to be
+                        # dropped with only this warning, and the sender waited
+                        # out its timeout. Found by readiness check 3.
+                        resp = {
+                            'type': command_type,
+                            'command_id': command_id,
+                            'agent_id': agent_id,
+                            'status': 'error',
+                            'error': {
+                                'code': 'unknown_verb',
+                                'message': (
+                                    f"Unknown command type '{command_type}'. This "
+                                    f"Bridge accepts: {', '.join(_KNOWN_COMMAND_TYPES)}. "
+                                    f"Nothing was executed."),
+                            },
+                            'timestamp': datetime.now().isoformat(),
+                        }
+                        with _result_buffer_lock:
+                            _result_buffer.append(resp)
+
                 except json.JSONDecodeError as e:
                     App.Console.PrintWarning(f"Invalid JSON at byte {line_start}: {e}\n")
+                    # v5.0.32: if the broken line still shows its id, answer it so
+                    # the sender learns the line was unreadable instead of timing out.
+                    try:
+                        _m = re.search(r'"(?:command_id|id)"\s*:\s*"([^"]{1,200})"', line)
+                        if _m:
+                            resp = {
+                                'type': 'invalid_json',
+                                'command_id': _m.group(1),
+                                'status': 'error',
+                                'error': {
+                                    'code': 'bad_params',
+                                    'message': (f"Command line is not valid JSON ({e}). "
+                                                f"Nothing was executed."),
+                                },
+                                'timestamp': datetime.now().isoformat(),
+                            }
+                            with _result_buffer_lock:
+                                _result_buffer.append(resp)
+                    except Exception:
+                        pass
                     continue
                 
                 except Exception as e:
@@ -7001,6 +7279,11 @@ class _ConsoleCapture:
         messages = _console_capture.stop()  # after exec()
     """
 
+    # v5.0.28: the bridge's own progress lines are not the command's output.
+    _OWN_TAGS = re.compile(r"\[(EXEC|REGISTER|SKIP|MACRO|BRIDGE|WARN|AI|STATUS|HEALTH)\]")
+    _ERR_WORDS = ("Traceback", "Error", "error:", "Exception", "<Exception>")
+    _WARN_WORDS = ("Warning", "warning:", "WARN", "deprecated")
+
     def __init__(self):
         self._messages = []
         self._warnings = []
@@ -7008,6 +7291,74 @@ class _ConsoleCapture:
         self._capturing = False
         self._observer = None
         self._unavailable = None
+        self._widget = None
+        self._start_chars = None
+        self._start_tail = ""
+        self._method = None
+
+    # ---- v5.0.28: read the Report View panel itself ------------------------
+    # App.Console.AddObserver does not exist on FreeCAD 1.1 / 26.3, so the
+    # observer below never attached and every capture came back empty. The
+    # Report View is a QTextEdit named "Report view" on the main window; its
+    # text is the ground truth the operator sees, FreeCAD's own messages
+    # included. Remember where it ended before the command, return what was
+    # appended after. Runs on the GUI thread (timer callback), so Qt is safe.
+    def _report_widget(self):
+        w = self._widget
+        if w is not None:
+            try:
+                w.objectName()          # raises if the C++ object was deleted
+                return w
+            except Exception:
+                self._widget = None
+        try:
+            from PySide import QtGui
+            mw = Gui.getMainWindow()
+            for cand in mw.findChildren(QtGui.QTextEdit):
+                if cand.objectName() == "Report view":
+                    self._widget = cand
+                    return cand
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _pump():
+        """Deliver console text Qt has queued for the Report View (no user input)."""
+        try:
+            from PySide import QtCore
+            QtCore.QCoreApplication.processEvents(
+                QtCore.QEventLoop.ExcludeUserInputEvents)
+        except Exception:
+            pass
+
+    def _widget_text_since_start(self):
+        w = self._report_widget()
+        if w is None or self._start_chars is None:
+            return None
+        text = w.toPlainText()
+        if len(text) >= self._start_chars and \
+                text[max(0, self._start_chars - len(self._start_tail)):self._start_chars] == self._start_tail:
+            return text[self._start_chars:]
+        # The panel was cleared or trimmed from the top while the command ran:
+        # find where we left off, else everything now there is new.
+        if self._start_tail:
+            idx = text.rfind(self._start_tail)
+            if idx >= 0:
+                return text[idx + len(self._start_tail):]
+        return text
+
+    def _classify(self, new_text):
+        for line in new_text.splitlines():
+            s = line.strip()
+            if not s or self._OWN_TAGS.search(s):
+                continue
+            if any(k in s for k in self._ERR_WORDS):
+                self._errors.append(s)
+            elif any(k in s for k in self._WARN_WORDS):
+                self._warnings.append(s)
+            else:
+                self._messages.append(s)
 
     def start(self):
         """Begin capturing console output."""
@@ -7016,24 +7367,58 @@ class _ConsoleCapture:
         self._errors = []
         self._capturing = True
         self._unavailable = None
-        # Try to install a console observer.
+        self._method = None
+        self._start_chars = None
+        self._start_tail = ""
+        w = self._report_widget()
+        if w is not None:
+            try:
+                # v5.0.30: flush text still queued for the panel BEFORE taking
+                # the start mark - e.g. the Bridge's own "[EXEC] Executing: ..."
+                # echo. Unflushed, it landed after the mark and the untagged
+                # lines of a multi-line command came back as command output.
+                self._pump()
+                text = w.toPlainText()
+                self._start_chars = len(text)
+                self._start_tail = text[-200:]
+                self._method = "report_view_widget"
+                return
+            except Exception as e:
+                self._unavailable = f"Report view widget unreadable: {type(e).__name__}: {e}"
+        # Fallback: a console observer, for any build that does provide one.
         try:
             observer = _ConsoleObserver(self)
             App.Console.AddObserver(observer)
             self._observer = observer
+            self._method = "console_observer"
+            self._unavailable = None
         except Exception as e:
             # v3.4.6: App.Console.AddObserver does NOT exist on FreeCAD 1.1
-            # or 26.3 - verified, dir(App.Console) exposes GetObservers and
-            # no AddObserver on both. So this branch has always been taken
-            # on current builds and stop() has always returned empty lists:
-            # every report_view this bridge has ever sent back was silently
-            # empty. Record the reason so the client is told the capture is
+            # or 26.3. Record the reason so the client is told the capture is
             # unavailable, instead of reading emptiness as "no output".
             self._observer = None
-            self._unavailable = f"{type(e).__name__}: {e}"
+            self._unavailable = (self._unavailable or "No Report view widget (headless?)") + \
+                f"; console observer: {type(e).__name__}: {e}"
 
     def stop(self):
         """Stop capturing and return captured messages."""
+        if self._capturing and self._method == "report_view_widget":
+            try:
+                # v5.0.29: FreeCAD hands console text to the Report View through
+                # the Qt event queue, so lines printed by the command are not in
+                # the panel until the queue is pumped. Without this the capture
+                # read the panel too early and came back empty on every command.
+                # User input is excluded so a click cannot re-enter mid-command;
+                # the Bridge's own timers are already held off by
+                # _executing_command while this runs.
+                self._pump()
+                new = self._widget_text_since_start()
+                if new is None:
+                    self._unavailable = "Report view widget disappeared during the command"
+                else:
+                    self._classify(new)
+            except Exception as e:
+                self._unavailable = f"Report view read failed: {type(e).__name__}: {e}"
         self._capturing = False
         if self._observer:
             try:
@@ -7049,6 +7434,7 @@ class _ConsoleCapture:
         # v3.4.6: say so rather than returning a silently empty capture.
         if self._unavailable:
             captured['capture_unavailable'] = self._unavailable
+        captured['capture_method'] = self._method
         return captured
 
     def add_message(self, text):
@@ -7086,7 +7472,31 @@ class _ConsoleObserver:
 _console_capture = _ConsoleCapture()
 
 
-def capture_report_view_state():
+def _append_report_file(entry, command_id=None, agent_id=None):
+    """v5.0.28: keep ai_report_view.jsonl live - one line per captured command.
+
+    The file was created at startup and never written, so a client tailing it
+    saw a permanently empty Report View. Capped at ~2 MB by trimming to the
+    newest half, so it cannot grow without bound.
+    """
+    try:
+        line = dict(entry)
+        if command_id:
+            line['command_id'] = command_id
+        if agent_id:
+            line['agent_id'] = agent_id
+        with open(AI_REPORT_FILE, 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps(line, ensure_ascii=True) + "\n")
+        if os.path.getsize(AI_REPORT_FILE) > 2 * 1024 * 1024:
+            with open(AI_REPORT_FILE, 'r', encoding='utf-8') as fh:
+                lines = fh.readlines()
+            with open(AI_REPORT_FILE, 'w', encoding='utf-8') as fh:
+                fh.writelines(lines[len(lines) // 2:])
+    except Exception as e:
+        App.Console.PrintWarning(f"[BRIDGE] Could not write {AI_REPORT_FILE}: {e}\n")
+
+
+def capture_report_view_state(command_id=None, agent_id=None):
     """Return captured Report View messages from the last command execution.
 
     This now uses _console_capture (real-time observer) instead of reading
@@ -7102,7 +7512,9 @@ def capture_report_view_state():
         captured = _console_capture.stop() if _console_capture._capturing else {
             'messages': _console_capture._messages[-50:],
             'warnings': _console_capture._warnings[-20:],
-            'errors': _console_capture._errors[-20:]
+            'errors': _console_capture._errors[-20:],
+            'capture_unavailable': _console_capture._unavailable,
+            'capture_method': _console_capture._method,
         }
 
         for msg in captured.get('messages', []):
@@ -7119,11 +7531,18 @@ def capture_report_view_state():
                     if 'Invalid' in str(obj.State) or 'Error' in str(obj.State):
                         messages.append(f"[OBJ] {obj.Label}: {obj.State}")
 
-        return {
+        out = {
             'timestamp': datetime.now().isoformat(),
             'message_count': len(messages),
-            'messages': messages
+            'messages': messages,
+            'capture_method': captured.get('capture_method'),
         }
+        # v5.0.28: this flag was set since v3.4.6 but dropped right here, so
+        # "could not read the Report View" still arrived as "0 messages".
+        if captured.get('capture_unavailable'):
+            out['capture_unavailable'] = captured['capture_unavailable']
+        _append_report_file(out, command_id, agent_id)
+        return out
 
     except Exception as e:
         return {
@@ -7914,7 +8333,7 @@ def start_ai_monitoring():
     - Smart polling with mtime
     - Text-to-Speech integration
     """
-    global _ai_monitor_timer, _ai_buffer_flush_timer, _ai_health_check_timer, _ai_status_timer, _tts, _tech_reviewer, _ai_watchdog_thread
+    global _ai_monitor_timer, _ai_buffer_flush_timer, _ai_health_check_timer, _ai_status_timer, _tts, _tech_reviewer, _ai_watchdog_thread, _ai_logstatus_timer
 
     if _state.monitoring_active:
         App.Console.PrintWarning("AI monitoring already active!\n")
@@ -8017,6 +8436,12 @@ def start_ai_monitoring():
     _ai_health_check_timer.timeout.connect(update_health_check)
     _ai_health_check_timer.start(Config.HEALTH_CHECK_INTERVAL_MS)
 
+    # v5.0.33: project-log status light in the model tree, every 2 s.
+    _ai_logstatus_timer = QtCore.QTimer(parent)
+    _ai_logstatus_timer.timeout.connect(refresh_log_tree_status)
+    _ai_logstatus_timer.start(2000)
+    QtCore.QTimer.singleShot(300, refresh_log_tree_status)
+
     # v3.3.3: background GUI-freeze watchdog (daemon; detect/warn, never blocks)
     if getattr(Config, 'WATCHDOG_ENABLED', True):
         try:
@@ -8066,7 +8491,7 @@ def start_ai_monitoring():
 
 def stop_ai_monitoring():
     """Stop AI monitoring with proper cleanup"""
-    global _ai_monitor_timer, _ai_buffer_flush_timer, _ai_health_check_timer, _ai_status_timer, _ai_watchdog_thread
+    global _ai_monitor_timer, _ai_buffer_flush_timer, _ai_health_check_timer, _ai_status_timer, _ai_watchdog_thread, _ai_logstatus_timer
 
     if not _state.monitoring_active:
         App.Console.PrintWarning("AI monitoring not active!\n")
@@ -8082,7 +8507,7 @@ def stop_ai_monitoring():
     _ai_watchdog_thread = None
 
     # Stop and cleanup timers
-    for timer in [_ai_monitor_timer, _ai_buffer_flush_timer, _ai_health_check_timer, _ai_status_timer]:
+    for timer in [_ai_monitor_timer, _ai_buffer_flush_timer, _ai_health_check_timer, _ai_status_timer, _ai_logstatus_timer]:
         if timer is not None:
             try:
                 timer.timeout.disconnect()
@@ -8097,7 +8522,14 @@ def stop_ai_monitoring():
     _ai_buffer_flush_timer = None
     _ai_health_check_timer = None
     _ai_status_timer = None
-    
+    _ai_logstatus_timer = None
+    # v5.0.33: nobody is checking any more - say so rather than leave a
+    # green light that will not turn red.
+    try:
+        refresh_log_tree_status(bridge_running=False)
+    except BaseException:
+        pass
+
     # Force Qt event processing
     if QtCore.QCoreApplication.instance():
         QtCore.QCoreApplication.processEvents()
@@ -8128,6 +8560,198 @@ def stop_ai_monitoring():
 def run_comprehensive_self_test():
     """Comprehensive system test suite - calls run_system_test()"""
     return run_system_test()
+
+
+# ============================================================
+# v5.0.31: READINESS CHECK THAT TESTS INSTEAD OF ASSERTING
+# ============================================================
+# The old check printed "[OK] Command sandboxing active", "[OK] Path
+# validation enabled", "[OK] Crash recovery active" and "[OK] Auto-flush
+# enabled" as fixed strings - nothing was tested. Of its other lines, only
+# "folder exists" and "input file exists" could fail the verdict. It said
+# SYSTEM READY on 2026-11-17 while: the client helper wrote to the wrong
+# folder, duplicate commands vanished with no reply, and Report View capture
+# had never worked on this FreeCAD. Every check below exercises the real code
+# path and fails when it does not do its job.
+
+# v5.0.32: the verbs process_ai_commands() dispatches. Named in the
+# unknown_verb reply so a caller can correct itself. Keep in step with the
+# if/elif chain on command_type.
+_KNOWN_COMMAND_TYPES = ('hello', 'execute', 'run_macro', 'ping', 'query_selection',
+                        'query_report', 'query_notifications', 'system_test',
+                        'correct_command')
+
+
+def _tail_lines(path, max_bytes=1024 * 1024):
+    """Last lines of a JSONL file without loading the whole thing."""
+    with open(path, 'rb') as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - max_bytes))
+        data = fh.read().decode('utf-8', errors='replace')
+    lines = data.splitlines()
+    if size > max_bytes and lines:
+        lines = lines[1:]          # first line is probably cut
+    return lines
+
+
+def run_readiness_checks():
+    """Run every readiness check. Returns a list of (status, name, detail).
+
+    status is 'OK', 'WARN' or 'FAIL'. Safe to call from the GUI thread; when
+    called from inside a Bridge command the execution test is skipped (WARN)
+    rather than deadlocking on the executor's non-reentrant lock.
+    """
+    checks = []
+
+    def add(status, name, detail):
+        checks.append((status, name, detail))
+
+    # 1. Monitoring - the poll timer must actually be ticking.
+    try:
+        snap = _liveness_snapshot()
+        tick = snap.get('monitor')
+        age = None if tick is None else time.monotonic() - tick
+        if not _state.monitoring_active:
+            add('FAIL', 'Command polling', 'Stopped - press Connect')
+        elif age is None:
+            add('FAIL', 'Command polling', 'Marked active but the poll timer has never ticked')
+        elif age > 10:
+            add('FAIL', 'Command polling', 'Marked active but the last poll tick was %.0fs ago' % age)
+        else:
+            add('OK', 'Command polling', 'Poll timer ticked %.1fs ago' % age)
+    except Exception as e:
+        add('FAIL', 'Command polling', 'Could not read liveness: %s' % e)
+
+    # 2. Reader position - has the Bridge read everything in its inbox?
+    try:
+        size = os.path.getsize(AI_INPUT_FILE)
+        behind = size - _state.last_position
+        idle = time.time() - os.path.getmtime(AI_INPUT_FILE)
+        if behind <= 0:
+            add('OK', 'Inbox read', 'All %d bytes read' % size)
+        elif idle > 10:
+            add('FAIL', 'Inbox read', '%d bytes unread for %.0fs - commands are waiting and nothing is reading them' % (behind, idle))
+        else:
+            add('WARN', 'Inbox read', '%d bytes arrived %.0fs ago, not read yet' % (behind, idle))
+    except Exception as e:
+        add('FAIL', 'Inbox read', 'Inbox not readable: %s' % e)
+
+    # 3. Every command the Bridge has read got a reply. A silent drop - the
+    #    failure mode behind most of today's bugs - shows up only here.
+    try:
+        out_ids = set()
+        for line in _tail_lines(AI_OUTPUT_FILE, 8 * 1024 * 1024):
+            try:
+                o = json.loads(line)
+            except Exception:
+                continue
+            for key in ('id', 'command_id'):
+                if o.get(key):
+                    out_ids.add(o[key])
+            res = o.get('result')
+            if isinstance(res, dict):
+                c = res.get('content') if isinstance(res.get('content'), dict) else res
+                if c.get('command_id'):
+                    out_ids.add(c['command_id'])
+        inbox_age = time.time() - os.path.getmtime(AI_INPUT_FILE)
+        with open(AI_INPUT_FILE, 'rb') as fh:
+            raw = fh.read(max(0, _state.last_position))   # only what the reader has passed
+        settled = []
+        for bline in raw.splitlines():
+            try:
+                cmd = json.loads(bline.decode('utf-8', errors='replace'))
+            except Exception:
+                continue
+            cid = cmd.get('command_id') or cmd.get('id')
+            if not cid:
+                continue
+            ts = cmd.get('timestamp')
+            try:
+                cmd_age = (datetime.now() - datetime.fromisoformat(str(ts)[:26])).total_seconds() if ts else inbox_age
+            except Exception:
+                cmd_age = inbox_age
+            if cmd_age >= 15:     # younger ones may still be in flight
+                settled.append(cid)
+        settled = settled[-50:]   # recent past only; older replies may be outside the log tail
+        missing = [c for c in settled if c not in out_ids]
+        if missing:
+            add('FAIL', 'Every command answered',
+                '%d of the last %d read command(s) never got a reply, e.g. %s'
+                % (len(missing), len(settled), ', '.join(m[:8] for m in missing[-3:])))
+        elif settled:
+            add('OK', 'Every command answered', 'Last %d read command(s) each have a reply' % len(settled))
+        else:
+            add('OK', 'Every command answered', 'No settled commands in the inbox to check')
+    except Exception as e:
+        add('WARN', 'Every command answered', 'Could not compare inbox and replies: %s' % e)
+
+    # 4. Sandbox - a blocked import must actually be refused.
+    try:
+        ok_v, _err = _executor.validate_command('import os')
+        if ok_v:
+            add('FAIL', 'Sandbox', "'import os' was ACCEPTED - the sandbox is not blocking")
+        else:
+            add('OK', 'Sandbox', "'import os' refused: %s" % _err)
+    except Exception as e:
+        add('FAIL', 'Sandbox', 'Validator raised: %s' % e)
+
+    # 5. Execution - run real geometry through the real executor.
+    try:
+        if _executor.execution_lock.locked():
+            add('WARN', 'Execution', 'Skipped - called from inside a running command')
+        else:
+            r = _executor.execute_with_timeout(
+                "import Part\nprint('READY_PROBE', Part.makeBox(10, 20, 30).Volume)",
+                'readiness_probe')
+            out = (r.get('output') or {}).get('stdout') or ''
+            if r.get('success') and 'READY_PROBE 6000' in out:
+                add('OK', 'Execution', 'Box 10x20x30 built, volume 6000')
+            else:
+                add('FAIL', 'Execution', 'Probe failed: %s' % (r.get('error') or out.strip() or 'no output'))
+    except Exception as e:
+        add('FAIL', 'Execution', 'Executor raised: %s' % e)
+
+    # 6. Report View capture - print a marker, make sure it comes back.
+    try:
+        if _console_capture._capturing:
+            add('WARN', 'Report View capture', 'Skipped - a capture is already running')
+        else:
+            marker = 'READINESS_MARK_%d' % int(time.time() * 1000)
+            _console_capture.start()
+            App.Console.PrintMessage(marker + "\n")
+            cap = _console_capture.stop()
+            seen = any(marker in m for m in cap.get('messages', []))
+            if seen:
+                add('OK', 'Report View capture', 'Marker read back via %s' % cap.get('capture_method'))
+            else:
+                add('FAIL', 'Report View capture', 'Marker NOT read back (%s)'
+                    % (cap.get('capture_unavailable') or 'method %s returned nothing' % cap.get('capture_method')))
+    except Exception as e:
+        add('FAIL', 'Report View capture', 'Capture raised: %s' % e)
+
+    # 7. Reply file writable - a Bridge that cannot write answers nobody.
+    try:
+        if not os.path.exists(AI_OUTPUT_FILE):
+            add('FAIL', 'Reply file', 'Missing: %s' % AI_OUTPUT_FILE)
+        elif not os.access(AI_OUTPUT_FILE, os.W_OK):
+            add('FAIL', 'Reply file', 'Not writable: %s' % AI_OUTPUT_FILE)
+        else:
+            add('OK', 'Reply file', 'Writable, %d bytes' % os.path.getsize(AI_OUTPUT_FILE))
+    except Exception as e:
+        add('FAIL', 'Reply file', str(e))
+
+    # 8. Learning store - informational; a count is not a capability.
+    try:
+        n = _learning_system.get_stats().get('total_patterns', 0)
+        if n:
+            add('OK', 'Learning store', '%d patterns loaded' % n)
+        else:
+            add('WARN', 'Learning store', 'Loaded but empty')
+    except Exception as e:
+        add('WARN', 'Learning store', 'Not readable: %s' % e)
+
+    return checks
 
 # ============================================================
 # AI LEARNING SYNTHESIZER - Automated Knowledge Extraction
@@ -10178,12 +10802,14 @@ def _ensure_props(obj):
 
 
 def _hide_from_tree(obj):
-    """Keep the bookkeeping object out of the operator's model tree (Rule 32).
-    GUI-only: there is no ViewObject headless."""
+    """v5.0.33: no longer hides. The operator asked to see the log in the
+    tree, as a red/green status light (see refresh_log_tree_status). Kept
+    under its old name so existing callers stay correct; it now makes sure
+    the object IS shown. GUI-only: there is no ViewObject headless."""
     try:
         vo = getattr(obj, "ViewObject", None)
-        if vo is not None and hasattr(vo, "ShowInTree"):
-            vo.ShowInTree = False
+        if vo is not None and hasattr(vo, "ShowInTree") and not vo.ShowInTree:
+            vo.ShowInTree = True
     except BaseException:
         pass
 
@@ -10242,6 +10868,142 @@ def write_state(doc, state):
         except BaseException:
             pass
     return state
+
+
+# ----------------------------------------------------------------------------
+# v5.0.33: the log as a status light in the model tree.
+#
+# Green = this document is set to log AND its logger is running (observer
+# installed, writer thread alive). Red = anything else, with the reason in
+# the tooltip: paused, off, or "set to log but no logger is running" - the
+# case that matters, because the saved state says 'enabled' while nothing is
+# being written. Grey = the Bridge is stopped, so nobody is checking.
+#
+# Measured on 26.3: App::VarSet has a C++ view provider that never calls a
+# Python getIcon(), so the icon is set on the tree item itself. That survives
+# recompute and property changes; a 2 s refresh re-applies it after anything
+# that rebuilds the tree (reopen, undo, new document).
+# ----------------------------------------------------------------------------
+_LOG_ICONS = {}
+_LOG_LIGHT_ERRORS = set()
+
+
+def _log_icon(colour):
+    icon = _LOG_ICONS.get(colour)
+    if icon is None:
+        from PySide import QtGui, QtCore
+        pm = QtGui.QPixmap(16, 16)
+        pm.fill(QtCore.Qt.transparent)
+        p = QtGui.QPainter(pm)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setBrush(QtGui.QColor(colour))
+        p.setPen(QtGui.QColor("#202020"))
+        p.drawEllipse(2, 2, 12, 12)
+        p.end()
+        icon = _LOG_ICONS[colour] = QtGui.QIcon(pm)
+    return icon
+
+
+def log_live_status(doc):
+    """(is_logging, reason) from the logger itself, not the saved flag."""
+    state = read_state(doc)
+    log = LOGS.get(doc.Name)
+    running = bool(log is not None and getattr(log, "_installed", False)
+                   and getattr(log, "writer", None) is not None
+                   and log.writer.is_alive())
+    if state == "enabled" and running:
+        return True, "Logging to %s" % log.folder
+    if state == "enabled":
+        return False, ("NOT logging: set to log, but no logger is running for "
+                       "this document. Open the Project Log tab and start it.")
+    if state == "paused":
+        return False, "NOT logging: paused"
+    return False, "NOT logging: off"
+
+
+def _visit_tree_items(doc, label, fn):
+    """Call fn(tree, item) for each tree item showing `label` under this
+    document's node, WHILE the walk still holds it. Returns how many.
+
+    v5.0.35: measured on 26.3 / PySide6 - a handle to one of FreeCAD's
+    C++ tree items is valid only during the walk that reached it. Returned
+    in a list, it is already "deleted" (shiboken isValid False, not owned by
+    Python - FreeCAD's item itself is untouched). So the work is done here,
+    in place, instead of handing items back.
+    """
+    from PySide import QtGui
+    n = 0
+    try:
+        trees = Gui.getMainWindow().findChildren(QtGui.QTreeWidget)
+    except BaseException:
+        return 0
+    for tw in trees:
+        for i in range(tw.topLevelItemCount()):
+            top = tw.topLevelItem(i)
+            # Documents are either top-level nodes or children of an
+            # "Application" node, depending on the build: try both.
+            for dnode in [top] + [top.child(j) for j in range(top.childCount())]:
+                if dnode.text(0) not in (doc.Label, doc.Name):
+                    continue
+                stack = [dnode]
+                while stack:
+                    node = stack.pop()
+                    for k in range(node.childCount()):
+                        c = node.child(k)
+                        if c.text(0) == label:
+                            fn(tw, c)
+                            n += 1
+                        stack.append(c)
+    return n
+
+
+def refresh_log_tree_status(bridge_running=True):
+    """Show each document's log object in the tree and colour its icon."""
+    try:
+        docs = list(App.listDocuments().values())
+    except BaseException:
+        return
+    for doc in docs:
+        try:
+            obj = log_object(doc)
+            if obj is None:
+                continue                      # never logged: nothing to show
+            with _Busy():                     # showing it is not a logged change
+                _hide_from_tree(obj)
+            if bridge_running:
+                ok, why = log_live_status(doc)
+                colour = "#2e7d32" if ok else "#d32f2f"
+            else:
+                why = "Status unknown: the AI Bridge is stopped, so nothing is checking"
+                colour = "#9e9e9e"
+            icon = _log_icon(colour)
+
+            def _paint(tw, item, icon=icon, why=why):
+                # Mute the tree's signals for the two writes so FreeCAD's
+                # itemChanged handling cannot react to our cosmetic change.
+                was = tw.blockSignals(True)
+                try:
+                    if item.toolTip(0) != why:
+                        item.setToolTip(0, why)
+                    if item.icon(0).cacheKey() != icon.cacheKey():
+                        item.setIcon(0, icon)
+                finally:
+                    tw.blockSignals(was)
+                    tw.viewport().update()
+
+            _visit_tree_items(doc, obj.Label, _paint)
+        except BaseException as e:
+            # v5.0.34: was a bare 'pass', which hid the bug above for every
+            # refresh. Say it once per distinct error, not every 2 s.
+            msg = "%s: %s" % (type(e).__name__, e)
+            if msg not in _LOG_LIGHT_ERRORS:
+                _LOG_LIGHT_ERRORS.add(msg)
+                try:
+                    App.Console.PrintWarning(
+                        "[BRIDGE] Project-log tree light failed for %s: %s\n"
+                        % (getattr(doc, 'Name', '?'), msg))
+                except BaseException:
+                    pass
 
 
 EMBED_HEADER = """<!-- Written by the Imagineering AI Bridge and carried
@@ -15734,69 +16496,31 @@ class AIAgentConfigDialog(_BridgeTabsMixin, QtWidgets.QDialog):
 
     def run_auto_verification(self):
         """Run connection verification"""
-        results = []
-        all_ok = True
-        
-        results.append("[Production Readiness Check]...\n" + "="*60 + "\n")
-        
-        # Check monitoring
-        results.append("[1/7] Monitoring Status...")
-        if _state.monitoring_active:
-            results.append("[OK] ACTIVE\n")
-        else:
-            results.append("[STOPPED]\n")
-        
-        # Check directories
-        results.append("[2/7] Directory Structure...")
-        if os.path.exists(AI_IO_DIR):
-            results.append(f"[OK] {AI_IO_DIR}\n")
-        else:
-            results.append(f"[ERROR] Missing\n")
-            all_ok = False
-        
-        # Check security
-        results.append("[3/7] Security Systems...")
-        results.append("[OK] Command sandboxing active\n")
-        results.append("[OK] Path validation enabled\n")
-        
-        # Check reliability
-        results.append("[4/7] Reliability Features...")
-        results.append("[OK] Crash recovery active\n")
-        results.append("[OK] Auto-flush enabled\n")
-        
-        # Check files
-        results.append("[5/7] I/O Files...")
-        if os.path.exists(AI_INPUT_FILE):
-            size = os.path.getsize(AI_INPUT_FILE)
-            results.append(f"[OK] Input: {size} bytes\n")
-        else:
-            results.append("[ERROR] Input file missing\n")
-            all_ok = False
-        
-        # Check health
-        results.append("[6/7] Health Check...")
-        if os.path.exists(HEALTH_CHECK_FILE):
-            results.append("[OK] Health monitoring active\n")
-        else:
-            results.append("[WARN] Health file not created yet\n")
-        
-        # Check learning
-        results.append("[7/7] Learning System...")
+        # v5.0.31: every line is the outcome of a test that ran just now.
+        # See run_readiness_checks() for what each one exercises.
+        results = ["[Production Readiness Check] v%s  %s" % (
+            Config.VERSION, datetime.now().strftime('%H:%M:%S')), "=" * 60, ""]
         try:
-            stats = _learning_system.get_stats()
-            results.append(f"[OK] {stats['total_patterns']} patterns learned\n")
+            checks = run_readiness_checks()
         except Exception as e:
-            results.append(f"[WARN] Learning system error: {e}\n")
-        
-        results.append("\n" + "="*60 + "\n")
-        if all_ok and _state.monitoring_active:
-            results.append("[OK] SYSTEM READY FOR PRODUCTION USE")
-        elif _state.monitoring_active:
-            results.append("[WARN] SYSTEM ACTIVE - Minor Issues Detected")
+            checks = [('FAIL', 'Readiness check', 'The check itself crashed: %s' % e)]
+        total = len(checks)
+        for i, (status, name, detail) in enumerate(checks, 1):
+            results.append("[%d/%d] %s" % (i, total, name))
+            results.append("[%s] %s\n" % (status, detail))
+        fails = [c for c in checks if c[0] == 'FAIL']
+        warns = [c for c in checks if c[0] == 'WARN']
+        results.append("=" * 60)
+        if fails:
+            results.append("[FAIL] NOT READY - %d check(s) failed: %s"
+                           % (len(fails), ", ".join(c[1] for c in fails)))
+        elif warns:
+            results.append("[WARN] READY WITH WARNINGS - %s"
+                           % ", ".join(c[1] for c in warns))
         else:
-            results.append("[STOPPED] NOT CONNECTED - press Connect below")
-        results.append("\n" + "="*60)
-        
+            results.append("[OK] READY - all %d checks ran and passed" % total)
+        results.append("=" * 60)
+
         self.detail_status.setPlainText('\n'.join(results))
 
         # v4.0.02: feed the one-line summary under the title from what
@@ -16404,6 +17128,173 @@ def show_learning_stats():
     
     App.Console.PrintMessage("\n" + "="*70 + "\n\n")
 
+def _enforce_operator_prefs():
+    """v5.0.25: apply the operator's standing FreeCAD preferences.
+
+    They live in Global_Toolbar_Spec.json ("preferences"), beside the toolbar,
+    because both have the same problem: FreeCAD keeps them in the per-version
+    user.cfg, so every new version starts without them. First entry: the tree
+    must not auto-hide when a spreadsheet is clicked (DockOverlayAutoView).
+    Only values that differ are written, and each change is reported.
+    """
+    try:
+        tools = _find_suite_dir("Macro_03", "Technical_Data", "AI_Bridge_Technical_Data", "Tools")
+        spec = os.path.join(tools, "Global_Toolbar_Spec.json") if tools else ""
+        if not spec or not os.path.isfile(spec):
+            return []
+        with open(spec, "r", encoding="utf-8-sig") as fh:
+            prefs = (json.load(fh) or {}).get("preferences") or []
+        changed = []
+        for p in prefs:
+            grp = App.ParamGet(p["group"])
+            typ, name, want = p.get("type", "Bool"), p["name"], p["value"]
+            have = getattr(grp, "Get" + typ)(name, *(() if typ == "String" else ()))
+            if have != want:
+                getattr(grp, "Set" + typ)(name, want)
+                changed.append("%s %s -> %r" % (p["group"].split("/")[-1], name, want))
+        if changed:
+            App.saveParameter()
+            App.Console.PrintMessage("[PREFS] Operator preferences re-applied: %s\n"
+                                     % "; ".join(changed))
+        return changed
+    except BaseException as exc:
+        App.Console.PrintWarning("[PREFS] Could not apply operator preferences: %s\n" % exc)
+        return []
+
+
+def _enforce_ui_layout():
+    """v5.0.26: put the operator's dock panels back where they belong.
+
+    The layout is in Global_Toolbar_Spec.json ("ui_layout"): which docks are
+    tabbed together on which side, and which tab shows. Only a group that has
+    drifted (wrong side, floating, hidden, or split from its group) is
+    rebuilt, so a layout that is already right is never touched. The tree's
+    transparent overlay is kept by the "preferences" entries instead, because
+    FreeCAD reads overlay membership once, at start-up.
+    """
+    try:
+        tools = _find_suite_dir("Macro_03", "Technical_Data", "AI_Bridge_Technical_Data", "Tools")
+        spec = os.path.join(tools, "Global_Toolbar_Spec.json") if tools else ""
+        if not spec or not os.path.isfile(spec):
+            return []
+        with open(spec, "r", encoding="utf-8-sig") as fh:
+            layout = (json.load(fh) or {}).get("ui_layout") or {}
+        mw = Gui.getMainWindow()
+        Dock = QtWidgets.QDockWidget
+        area_of = {"Left": QtCore.Qt.LeftDockWidgetArea, "Right": QtCore.Qt.RightDockWidgetArea,
+                   "Top": QtCore.Qt.TopDockWidgetArea, "Bottom": QtCore.Qt.BottomDockWidgetArea}
+        # Match on objectName too: a dock's window title can differ from its
+        # name (seen: 'Selection view'), and titles are translated.
+        by_title = {}
+        for d in mw.findChildren(Dock):
+            by_title.setdefault(d.objectName(), d)
+            by_title.setdefault(d.windowTitle(), d)
+        fixed, missing = [], []
+        for grp in layout.get("docks", []):
+            area = area_of[grp["area"]]
+            docks = [by_title.get(t) for t in grp["tabs"]]
+            missing += [t for t, d in zip(grp["tabs"], docks) if d is None]
+            docks = [d for d in docks if d is not None]
+            if not docks:
+                continue
+            names = {id(d) for d in docks}
+
+            def ok(d):
+                if d.isFloating() or not d.isVisible() or mw.dockWidgetArea(d) != area:
+                    return False
+                mates = {id(t) for t in mw.tabifiedDockWidgets(d)} | {id(d)}
+                return names <= mates
+
+            if all(ok(d) for d in docks):
+                continue
+            first = docks[0]
+            for d in docks:
+                d.setFloating(False)
+                mw.addDockWidget(area, d)
+                d.show()
+            for d in docks[1:]:
+                mw.tabifyDockWidget(first, d)
+            fixed.append("%s: %s" % (grp["area"], ", ".join(grp["tabs"])))
+            active = by_title.get(grp.get("active", ""))
+            if active is not None:
+                active.raise_()
+        if fixed:
+            App.Console.PrintMessage("[UI] Dock layout restored - %s\n" % "; ".join(fixed))
+        if missing:
+            App.Console.PrintWarning("[UI] Not in this FreeCAD build: %s\n" % ", ".join(missing))
+        return fixed
+    except BaseException as exc:
+        App.Console.PrintWarning("[UI] Could not restore the dock layout: %s\n" % exc)
+        return []
+
+
+def self_icon_stale(px):
+    """True when a fixed toolbar icon (icons/<NNN_Name>.png) is older than the
+    newest versioned png it was copied from (<NNN>_<NNN>_<Name>_<ver>.png)."""
+    try:
+        import glob
+        stem = os.path.splitext(os.path.basename(px))[0]
+        num, name = stem.split("_", 1)
+        loader = os.path.dirname(os.path.dirname(os.path.dirname(px)))
+        newest = max((os.path.getmtime(p) for p in glob.glob(
+            os.path.join(loader, "%s_%s_%s_*.png" % (num, num, name)))), default=0)
+        return newest > os.path.getmtime(px) + 1
+    except BaseException:
+        return False
+
+
+def _ensure_operator_toolbar():
+    """v5.0.22: rebuild the 'Imagineering Macros' toolbar when a build lacks it.
+
+    AI_BRIDGE_MASTER_GUIDE section 18 made this a check an AI performs "on
+    every Bridge connection" - so a new FreeCAD version with no AI connected
+    yet never got its toolbar. The Bridge runs inside FreeCAD; it does it.
+    """
+    try:
+        tbs = App.ParamGet("User parameter:BaseApp/Workbench/Global/Toolbar")
+        macros = App.ParamGet("User parameter:BaseApp/Macro/Macros")
+        live = set(Gui.listCommands())
+        why = "missing"
+        for g in tbs.GetGroups():
+            grp = tbs.GetGroup(g)
+            if grp.GetString("Name") == "Imagineering Macros":
+                ents = [k for k in grp.GetStrings() if k != "Name"]
+                if ents and all(e in live for e in ents if e.startswith("Std_Macro_")):
+                    # v5.0.23: a button is only healthy if its icon is too.
+                    # Icons must sit at version-free paths (.../icons/<NNN_Name>.png);
+                    # a versioned path goes blank on the next version bump.
+                    bad = []
+                    for e in ents:
+                        if not e.startswith("Std_Macro_"):
+                            continue
+                        px = macros.GetGroup(e).GetString("Pixmap")
+                        if px and (not os.path.isfile(px)
+                                   or os.path.basename(os.path.dirname(px)) != "icons"
+                                   or self_icon_stale(px)):
+                            bad.append(macros.GetGroup(e).GetString("Menu") or e)
+                    if not bad:
+                        return "present"
+                    why = "icons need refreshing (%s)" % ", ".join(bad)
+        import glob
+        dev = _find_suite_dir("Dev")
+        found = sorted(glob.glob(os.path.join(dev, "Restore_Global_Toolbar_*.FCMacro")),
+                       key=lambda f: [int(x) for x in re.findall(r"\d+", os.path.basename(f))]) if dev else []
+        if not found:
+            App.Console.PrintWarning("[TOOLBAR] 'Imagineering Macros' missing and no "
+                                     "Restore_Global_Toolbar macro found under Dev/\n")
+            return "missing"
+        path = found[-1]
+        App.Console.PrintMessage("[TOOLBAR] 'Imagineering Macros' %s - "
+                                 "restoring with %s\n" % (why, os.path.basename(path)))
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            code = compile(fh.read(), path, "exec")
+        exec(code, {"__file__": path, "__name__": "__restore_toolbar__"})
+        return "restored"
+    except BaseException as exc:
+        App.Console.PrintWarning("[TOOLBAR] Restore failed: %s\n" % exc)
+        return "failed"
+
+
 def auto_start_monitoring():
     """Auto-start monitoring if not already active"""
     if not _state.monitoring_active:
@@ -16540,6 +17431,28 @@ if __name__ == '__main__':
     FreeCAD.__dict__['show_ai_config_gui'] = show_ai_config_gui
     FreeCAD.__dict__['get_ai_file_paths'] = get_ai_file_paths
     FreeCAD.__dict__['print_ai_file_paths'] = print_ai_file_paths
+    FreeCAD.__dict__['run_readiness_checks'] = run_readiness_checks
+    FreeCAD.__dict__['ensure_operator_toolbar'] = _ensure_operator_toolbar
+    FreeCAD.__dict__['enforce_operator_prefs'] = _enforce_operator_prefs
+    FreeCAD.__dict__['enforce_ui_layout'] = _enforce_ui_layout
+    try:
+        QtCore.QTimer.singleShot(3000, _enforce_ui_layout)
+    except Exception:
+        pass
+    try:
+        QtCore.QTimer.singleShot(2000, _enforce_operator_prefs)
+    except Exception:
+        pass
+    FreeCAD.__dict__['engineering_catalog'] = engineering_catalog
+    try:
+        QtCore.QTimer.singleShot(2500, _ensure_operator_toolbar)
+    except Exception:
+        pass
+    App.Console.PrintMessage("[LEARNING] Database: %s\n" % LEARNING_DB_FILE)
+    if _durable_library_dirs():
+        App.Console.PrintMessage("[LIBRARY] Engineering design catalog: %s "
+                                 "(App.engineering_catalog().search('...'))\n"
+                                 % _durable_library_dirs()[0])
     
     if _quiet_mode:
         # QUIET MODE: Auto-start with minimal output
