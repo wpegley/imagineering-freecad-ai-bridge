@@ -96,7 +96,7 @@ on another machine still answers `memory_recall()`.
 
 ## Install
 
-Copy `001_AI_Bridge_5.0.35.FCMacro` into your FreeCAD macro directory
+Copy `001_AI_Bridge_5.0.41.FCMacro` into your FreeCAD macro directory
 and run it. The I/O directory is created under FreeCAD's own per-version
 app-data path; nothing is written outside it unless you point the
 Locations tab somewhere else.
@@ -175,6 +175,23 @@ stop it.
 
 ## Changes
 
+**5.0.39 – 5.0.41** — The security filter matches whole names, so a helper
+called `_reopen()` or `profile()` is no longer refused as `open()` or
+`file()`. New command types: `reload_document` (save, close and reopen the
+active document) and `report_issue`. `bridge_issues.jsonl` in the I/O
+folder records every security block, watchdog stall and agent-reported
+fault, and the last ten ride on every `hello` acknowledgement. Readiness
+check 10 runs legal and blocked samples through the real filter. Errors
+the Bridge raises on purpose to test itself are labelled `PURPOSEFUL ERROR`.
+
+**5.0.38** — Live error feed: every red and orange Report View line goes
+to `ai_errors.jsonl` as it appears, whether or not a command is running.
+
+**5.0.37** — Document forks: `AIBridge.fork("note")` saves the document
+and freezes a numbered copy beside it; `AIBridge.forks()` lists them.
+
+**5.0.36** — Readiness checks 2 and 3 send a real ping through the inbox
+instead of passing on an inbox that Connect had just emptied.
 **5.0.33 – 5.0.35** — The project log is a status light in the model
 tree (see above). It used to be hidden, and only appeared when the tree
 misbehaved. On PySide6 a handle to one of FreeCAD's tree items is valid

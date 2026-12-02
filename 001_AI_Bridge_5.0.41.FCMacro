@@ -1,10 +1,98 @@
 # -*- coding: utf-8 -*-
-__Version__ = '5.0.35'
+__Version__ = '5.0.41'
 """
 FreeCAD AI Bridge - Industrial Grade Edition
 Author: Imagineering (built with Claude Code)
-Version: 5.0.35 - Imagineering Edition (Ollama / Local AI)
-Date: 2026-11-17
+Version: 5.0.41 - Imagineering Edition (Ollama / Local AI)
+Date: 2026-12-02
+
+CHANGES IN v5.0.41 (2026-12-02) - DELIBERATE TEST ERRORS SAY SO:
+======================================
+Operator request: errors the Bridge raises on purpose to test itself must
+read as purposeful, so they are never mistaken for real faults.
+  * Readiness check 8 warning: 'PURPOSEFUL ERROR - readiness self-test of
+    the error feed, ignore (READINESS_FEED_n)'.
+  * Readiness check 6 message: 'Readiness self-test message, ignore'.
+  * System-test commands 1/0 and import os carry the comment
+    '# PURPOSEFUL ERROR - Bridge self-test, ignore'.
+  * Self-test security blocks are logged again to bridge_issues.jsonl, as
+    kind 'purposeful_selftest' with the same PURPOSEFUL ERROR prefix.
+
+CHANGES IN v5.0.40 (2026-12-02) - SELF-TESTS NO LONGER FILL THE ISSUE LOG:
+======================================
+First live run of 5.0.39: the startup system test's deliberate 'import os'
+was logged to bridge_issues.jsonl as a real security block (twice).
+  * execute_with_timeout skips issue logging for command ids test_* and
+    readiness_* - expected blocks are not faults.
+
+CHANGES IN v5.0.39 (2026-12-02) - FILTER FALSE POSITIVES, RELOAD, ISSUE LOG:
+======================================
+Live session 2026-12-02: "save and reopen" was refused with "Forbidden
+operation: open(" because the command defined a helper named _reopen() -
+the security filter matched plain substrings, so any name ENDING in open,
+exec, eval, file, input or compile was blocked. The agent had no sanctioned
+way to reload a document and nowhere to record the fault.
+  * Security filter: call patterns now match whole names only
+    (regex: no letter, digit or _ directly before "open(" ...). _reopen(), profile(), makefile()
+    pass; open(, io.open(, eval(, exec( are still blocked.
+  * New command type 'reload_document' {"save": true}: saves the active
+    document, closes it and reopens it from disk (after the reply is sent).
+    The fix for stale picking/recompute state after live shape swaps.
+  * New bridge_issues.jsonl in the I/O folder: every security block,
+    watchdog stall and agent-reported problem, one JSON line each. Agents
+    report with {"type":"report_issue","issue":"...","fix":"..."}. The
+    last 10 issues ride on every registration_ack ('recent_bridge_issues').
+  * New readiness check 10 "Security filter": runs real samples through
+    validate_command - the allowed ones must pass, the blocked ones must
+    fail - exercised, not asserted.
+
+CHANGES IN v5.0.38 (2026-11-27) - LIVE ERROR FEED (THE BRIDGE SEES ERRORS AS THEY HAPPEN):
+======================================
+Report View capture only ran around agent commands, so anything FreeCAD
+printed in between - recompute failures, add-on warnings, the Bridge's own
+start-up warnings - reached no agent. The operator saw "[UI] Not in this
+FreeCAD build: Clipping" at start-up; no agent could. Now:
+  * ai_errors.jsonl in the I/O folder receives EVERY red (error) and orange
+    (warning) line from the Report View, as it appears, whether or not a
+    command is running. Classified by the panel's own colours (the
+    operator's OutputWindow colour preferences), with a word-match fallback.
+    One JSON line each: time, level, text, active document, last command id,
+    and "backlog": true for lines already there when the feed started.
+    Identical lines inside 2 s are folded into one with a repeat count
+    (the "Access violation" bursts). Capped at ~1 MB (keeps the newest half).
+  * Agents watch it: tail ai_errors.jsonl (Claude Code: Monitor tool) and
+    act on each new line; read the backlog first on connect.
+  * New readiness check 9/9 "Live error feed": prints a marker WARNING and
+    requires it to arrive in ai_errors.jsonl - exercised, not asserted.
+  * Per-command Report View capture classifies lines by the same colours
+    (PrintWarning / PrintError used to come back as [MSG]).
+  * Dock layout: tool panels that only exist while their tool is open
+    (Clipping) are optional. No more "Not in this FreeCAD build: Clipping";
+    when the panel is open it is tabbed into its group like the others.
+
+CHANGES IN v5.0.37 (2026-11-26) - DOCUMENT FORKS (GEOMETRY VERSION CONTROL):
+======================================
+The project log records what changed, but it kept no earlier geometry, and
+FreeCAD's .FCBak only goes back one save. There was no way to reopen the
+design as it stood before a big change. New agent verbs:
+  AIBridge.fork("what changed")  saves the document, then freezes a copy
+                                 beside it as <name>_F01.FCStd, _F02, ...
+  AIBridge.forks()               lists them (number, date, note, file)
+Each fork is noted in the running project log (when logging is on) BEFORE
+the copy is taken, so the fork carries its own history up to that point,
+and a line goes into <name>.ai_log/forks.md. The copy is verified by
+opening it as a zip and finding Document.xml, not by trusting the copy
+call. To go back: open a fork, Save As a new name, carry on.
+
+CHANGES IN v5.0.36 (2026-11-18) - READINESS CHECKS 2 AND 3 NO LONGER PASS EMPTY:
+======================================
+Connect / startup empties the inbox, so right after Connect "Inbox read"
+said "All 0 bytes read" and "Every command answered" said "No settled
+commands to check" - both OK while testing nothing. They now send a
+self-addressed ping through the real path: append to the inbox, run
+process_ai_commands(), flush_result_buffer(), and look for the pong in
+the reply file with the reader position at end of file. If the reader
+is busy (check called from inside a command) they report WARN, not OK.
 
 CHANGES IN v5.0.35 (2026-11-17) - THE REAL CAUSE OF THE DARK TREE LIGHT:
 ======================================
@@ -659,7 +747,7 @@ NOTE: These are REFERENCE resources. AI should not create/modify library
 __Name__ = 'AI Bridge - Self-Learning & Self-Healing'
 __Comment__ = 'The AI Bridge: lets an external AI agent drive this FreeCAD session over a JSONL command channel, with a live activity view, learning store and local Ollama support'
 __Author__ = 'Imagineering'
-__Version__ = '5.0.35'
+__Version__ = '5.0.41'
 __Date__ = '2026-11-17'
 __License__ = 'MIT'
 __Web__ = ''
@@ -1295,7 +1383,7 @@ _self_healing = None
 
 class Config:
     """Production-ready configuration with safe defaults"""
-    VERSION = "5.0.35"  # SINGLE SOURCE OF TRUTH for the Bridge version
+    VERSION = "5.0.41"  # SINGLE SOURCE OF TRUTH for the Bridge version
     #                    user-facing string (TTS, GUI title, console banner)
     #                    derives from this. Bump ONLY here.
     #                    3.3.0: Imagineering GUI rebrand. Prev 3.2.0: self-learning
@@ -3881,6 +3969,72 @@ AI_STATUS_FILE = os.path.join(AI_IO_DIR, "ai_status.json")
 AI_CONFIG_FILE = os.path.join(AI_IO_DIR, "ai_config.json")
 HEALTH_CHECK_FILE = os.path.join(AI_IO_DIR, "health_check.json")
 ERROR_LOG_FILE = os.path.join(AI_IO_DIR, "error_log.txt")
+# v5.0.39: the Bridge's own fault log - security blocks, watchdog stalls,
+# agent-reported problems. Read back on every hello (recent_bridge_issues).
+BRIDGE_ISSUES_FILE = os.path.join(AI_IO_DIR, "bridge_issues.jsonl")
+
+
+def log_bridge_issue(kind, detail, command=None, fix=None, agent_id=None):
+    """Append one issue to bridge_issues.jsonl. Never raises."""
+    try:
+        rec = {'time': datetime.now().isoformat(), 'kind': kind,
+               'detail': str(detail)[:2000]}
+        if command:
+            rec['command_preview'] = str(command)[:300]
+        if fix:
+            rec['fix'] = str(fix)[:1000]
+        if agent_id:
+            rec['agent_id'] = agent_id
+        try:
+            if os.path.getsize(BRIDGE_ISSUES_FILE) > 1024 * 1024:
+                with open(BRIDGE_ISSUES_FILE, 'r', encoding='utf-8') as fh:
+                    keep = fh.readlines()[-2000:]
+                with open(BRIDGE_ISSUES_FILE, 'w', encoding='utf-8') as fh:
+                    fh.writelines(keep)
+        except OSError:
+            pass
+        with open(BRIDGE_ISSUES_FILE, 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps(rec) + '\n')
+    except Exception:
+        pass
+
+
+def recent_bridge_issues(n=10):
+    try:
+        with open(BRIDGE_ISSUES_FILE, 'r', encoding='utf-8') as fh:
+            lines = fh.readlines()[-n:]
+        return [json.loads(l) for l in lines if l.strip()]
+    except Exception:
+        return []
+
+
+def reload_active_document(save=True):
+    """Save (optionally), close and reopen the active document from disk.
+    The close/reopen runs on a 300 ms timer so the reply is written first."""
+    doc = App.ActiveDocument
+    if doc is None:
+        return {'ok': False, 'error': 'No active document'}
+    path = doc.FileName
+    if not path:
+        return {'ok': False, 'error': 'Document has never been saved - nothing to reopen'}
+    if save:
+        doc.save()
+    name = doc.Name
+
+    def _do():
+        try:
+            App.closeDocument(name)
+            App.openDocument(path)
+            App.Console.PrintMessage("[RELOAD] Reopened %s\n" % path)
+        except Exception as e:
+            App.Console.PrintError("[RELOAD] Failed: %s\n" % e)
+            log_bridge_issue('reload_failed', e, fix=None)
+    try:
+        from PySide import QtCore as _QtC
+    except ImportError:
+        from PySide2 import QtCore as _QtC
+    _QtC.QTimer.singleShot(300, _do)
+    return {'ok': True, 'saved': bool(save), 'path': path, 'note': 'Reopening in 300 ms'}
 PROCESSED_IDS_FILE = os.path.join(AI_IO_DIR, "processed_command_ids.json")
 
 # AI Learning System Configuration
@@ -4431,7 +4585,7 @@ class SecureCommandExecutor:
             'slowest_command': None
         }
     
-    def validate_command(self, command):
+    def validate_command(self, command, log=True):
         """
         Validate command for security issues
         
@@ -4443,11 +4597,21 @@ class SecureCommandExecutor:
             return False, f"Command too long (max {self.max_command_length} chars)"
         
         # Pattern check - only check for dangerous operations
+        # v5.0.39: call patterns ('open(' etc.) match whole names only, so a
+        # helper called _reopen() or profile() is no longer mistaken for open().
+        import re as _re
         cmd_lower = command.lower()
         for pattern in Config.FORBIDDEN_PATTERNS:
-            if pattern in cmd_lower:
+            if pattern[0].isalnum() or pattern[0] == '_':
+                rx = r'(?<![a-z0-9_])' + _re.escape(pattern)
+            else:
+                rx = _re.escape(pattern)
+            if _re.search(rx, cmd_lower):
                 # Extra check: allow if it's within a string or comment
-                if not self._is_in_string_or_comment(command, pattern):
+                if not self._is_in_string_or_comment(command, rx):
+                    if log: log_bridge_issue('security_block',
+                                     'Forbidden operation: %s' % pattern,
+                                     command=command)
                     return False, f"Forbidden operation: {pattern}"
         
         # AST validation - relaxed for FreeCAD operations
@@ -4494,7 +4658,8 @@ class SecureCommandExecutor:
         no_strings = re.sub(r'["\'].*?["\']', '', command)
         # Remove comments
         no_comments = re.sub(r'#.*', '', no_strings)
-        return pattern not in no_comments.lower()
+        # v5.0.39: 'pattern' is a regex (whole-name match)
+        return re.search(pattern, no_comments.lower()) is None
     
     def execute_with_timeout(self, command, command_id=None):
         """
@@ -4505,8 +4670,14 @@ class SecureCommandExecutor:
         Returns:
             Result dictionary with success status and output
         """
-        # Validate first
-        is_valid, error = self.validate_command(command)
+        # Validate first. Self-test ids (test_*, readiness_*) are expected
+        # blocks, not issues - keep them out of bridge_issues.jsonl.
+        _selftest = str(command_id or '').startswith(('test_', 'readiness'))
+        is_valid, error = self.validate_command(command, log=not _selftest)
+        if _selftest and not is_valid:
+            log_bridge_issue('purposeful_selftest',
+                             'PURPOSEFUL ERROR - Bridge self-test, ignore: %s' % error,
+                             command=command)
         if not is_valid:
             return {
                 'command_id': command_id,
@@ -5940,7 +6111,11 @@ def process_ai_commands():
                                 'core_rules': OLLAMA_CORE_RULES,
                                 'bridge_version': Config.VERSION,
                                 'timestamp': datetime.now().isoformat(),
+                                'recent_bridge_issues': recent_bridge_issues(10),
+                                'bridge_issues_file': BRIDGE_ISSUES_FILE,
                                 'note': ('Read context_file before sending commands. '
+                                         'Report Bridge faults with '
+                                         '{"type":"report_issue","issue":...,"fix":...}. '
                                          'Include this context_hash on every command; '
                                          'a changed hash means the knowledge base moved '
                                          'and you must re-register.')
@@ -5955,7 +6130,7 @@ def process_ai_commands():
                         continue
 
                     if (Config.REQUIRE_AGENT_REGISTRATION
-                            and command_type in ('execute', 'run_macro')):
+                            and command_type in ('execute', 'run_macro', 'reload_document')):
                         _ctx_hash = get_bridge_context_hash()
                         if not _state.is_agent_registered(agent_id, _ctx_hash):
                             reject = {
@@ -6271,6 +6446,31 @@ def process_ai_commands():
                         }
                         if agent_id:
                             resp['agent_id'] = agent_id
+                        with _result_buffer_lock:
+                            _result_buffer.append(resp)
+
+                    elif command_type == 'reload_document':
+                        # v5.0.39: sanctioned save + close + reopen
+                        try:
+                            rr = reload_active_document(command_data.get('save', True))
+                        except Exception as e:
+                            rr = {'ok': False, 'error': str(e)}
+                            log_bridge_issue('reload_failed', e, agent_id=agent_id)
+                        resp = {'type': 'reload_result', 'command_id': command_id,
+                                'status': 'ok' if rr.get('ok') else 'error',
+                                'result': rr, 'timestamp': datetime.now().isoformat()}
+                        if agent_id:
+                            resp['agent_id'] = agent_id
+                        with _result_buffer_lock:
+                            _result_buffer.append(resp)
+
+                    elif command_type == 'report_issue':
+                        # v5.0.39: agents log Bridge faults for the next agent
+                        log_bridge_issue('agent_report', command_data.get('issue', ''),
+                                         fix=command_data.get('fix'), agent_id=agent_id)
+                        resp = {'type': 'issue_logged', 'command_id': command_id,
+                                'file': BRIDGE_ISSUES_FILE,
+                                'timestamp': datetime.now().isoformat()}
                         with _result_buffer_lock:
                             _result_buffer.append(resp)
 
@@ -6590,7 +6790,7 @@ def run_system_test():
     
     # Test 2: Error Handling (Division by Zero)
     try:
-        result = _executor.execute_with_timeout('1/0', 'test_error')
+        result = _executor.execute_with_timeout('1/0  # PURPOSEFUL ERROR - Bridge self-test, ignore', 'test_error')
         if not result.get('success') and result.get('error'):
             tests.append({'name': '2. Error Handling', 'passed': True, 'category': 'Core'})
             passed += 1
@@ -6603,7 +6803,7 @@ def run_system_test():
     
     # Test 3: Security Blocking (import os must be blocked)
     try:
-        result = _executor.execute_with_timeout('import os', 'test_security')
+        result = _executor.execute_with_timeout('import os  # PURPOSEFUL ERROR - Bridge self-test, ignore', 'test_security')
         if result.get('security_blocked'):
             tests.append({'name': '3. Security Blocking', 'passed': True, 'category': 'Core'})
             passed += 1
@@ -7349,6 +7549,19 @@ class _ConsoleCapture:
         return text
 
     def _classify(self, new_text):
+        # v5.0.38: classify by the colour the panel shows each line in (the
+        # highlighter's), so a red line is an error whatever its words say.
+        # Seen live: PrintWarning / PrintError lines came back as [MSG].
+        coloured = self._colours_for_new_lines()
+        if coloured is not None:
+            for s, lvl in coloured:
+                if not s or self._OWN_TAGS.search(s):
+                    continue
+                if lvl is None:
+                    lvl = ('error' if any(k in s for k in self._ERR_WORDS) else
+                           'warning' if any(k in s for k in self._WARN_WORDS) else 'message')
+                {'error': self._errors, 'warning': self._warnings}.get(lvl, self._messages).append(s)
+            return
         for line in new_text.splitlines():
             s = line.strip()
             if not s or self._OWN_TAGS.search(s):
@@ -7359,6 +7572,23 @@ class _ConsoleCapture:
                 self._warnings.append(s)
             else:
                 self._messages.append(s)
+
+    def _colours_for_new_lines(self):
+        """[(text, level)] for each panel line after the start mark, or None."""
+        try:
+            w = self._report_widget()
+            if w is None or self._start_chars is None:
+                return None
+            doc = w.document()
+            block = doc.findBlock(max(0, self._start_chars))
+            out = []
+            while block.isValid():
+                if block.position() + block.length() > self._start_chars:
+                    out.append((block.text().strip(), _level_by_colour(_report_line_colour(block))))
+                block = block.next()
+            return out
+        except Exception:
+            return None
 
     def start(self):
         """Begin capturing console output."""
@@ -7470,6 +7700,197 @@ class _ConsoleObserver:
 
 
 _console_capture = _ConsoleCapture()
+
+
+# ============================================================
+# v5.0.38 LIVE ERROR FEED - every red/orange Report View line, as it appears
+# ============================================================
+AI_ERRORS_FILE = os.path.join(AI_IO_DIR, "ai_errors.jsonl")
+
+
+def _report_line_colour(block):
+    """Colour FreeCAD shows a Report View line in, or None if unknown.
+
+    Measured on 26.3 (2026-11-27): the panel colours lines with a syntax
+    highlighter, so the text's own char format is always black/NoBrush; the
+    real colour is in block.layout().formats(). Operator theme seen live:
+    error (253,124,98), warning (255,148,95), text (212,212,212).
+    """
+    try:
+        lay = block.layout()
+        for r in (lay.formats() if lay is not None else []):
+            br = r.format.foreground()
+            if br.style() != QtCore.Qt.BrushStyle.NoBrush:
+                c = br.color()
+                return (c.red(), c.green(), c.blue())
+    except Exception:
+        pass
+    return None
+
+
+_REPORT_COLOURS = {}
+
+
+def _report_colours():
+    """{level: rgb} from the operator's OutputWindow colour prefs."""
+    if not _REPORT_COLOURS:
+        def rgb(v, d):
+            v = v or d
+            return ((v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255)
+        try:
+            g = App.ParamGet("User parameter:BaseApp/Preferences/OutputWindow")
+            _REPORT_COLOURS['error'] = rgb(g.GetUnsigned('colorError', 0), 0xff000000)
+            _REPORT_COLOURS['warning'] = rgb(g.GetUnsigned('colorWarning', 0), 0xffaa0000)
+            _REPORT_COLOURS['message'] = rgb(g.GetUnsigned('colorText', 0), 0x00000000)
+            _REPORT_COLOURS['log'] = rgb(g.GetUnsigned('colorLogging', 0), 0x0000ff00)
+        except Exception:
+            _REPORT_COLOURS.update(error=(255, 0, 0), warning=(255, 170, 0), message=(0, 0, 0), log=(0, 0, 255))
+    return _REPORT_COLOURS
+
+
+def _level_by_colour(colour):
+    """Nearest configured colour wins. A threshold is not enough: the
+    operator's error (253,124,98) and warning (255,148,95) are only 29 apart."""
+    if colour is None:
+        return None
+    best = min(_report_colours().items(),
+               key=lambda kv: sum(abs(a - b) for a, b in zip(colour, kv[1])))
+    return 'message' if best[0] == 'log' else best[0]
+
+
+class _ErrorFeed:
+    """Polls the Report View once a second and appends every error/warning
+    line to ai_errors.jsonl, command or no command.
+
+    FreeCAD 26.3 has no App.Console.AddObserver, so - like _ConsoleCapture -
+    this reads the panel. Each line keeps the colour FreeCAD gave it; that
+    colour, compared with the operator's OutputWindow colour preferences, is
+    the classification. Words are only a fallback for uncoloured text.
+    """
+
+    _ERR_WORDS = ('Error', 'ERROR', 'Exception', 'Traceback', 'Access violation', 'failed', 'FAILED')
+    _WARN_WORDS = ('Warning', 'WARNING', '[WARN]')
+    MAX_BYTES = 1024 * 1024
+
+    def __init__(self):
+        self._pos = None          # character offset already scanned
+        self._tail = ""
+        self._last = None         # (level, text, time, line_dict) for folding repeats
+        self._colours = None
+        self.started = False
+        self.lines_written = 0
+
+    def _prefs(self):
+        if self._colours is None:
+            def rgb(v, d):
+                v = v or d
+                return ((v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255)
+            try:
+                g = App.ParamGet("User parameter:BaseApp/Preferences/OutputWindow")
+                self._colours = {'error': rgb(g.GetUnsigned('colorError', 0), 0xff000000),
+                                 'warning': rgb(g.GetUnsigned('colorWarning', 0), 0xffaa0000)}
+            except Exception:
+                self._colours = {'error': (255, 0, 0), 'warning': (255, 170, 0)}
+        return self._colours
+
+    def _level(self, text, colour):
+        lvl = _level_by_colour(colour)
+        if lvl is None:
+            return self._by_words(text)
+        return None if lvl == 'message' else lvl
+
+    def _by_words(self, text):
+        if any(w in text for w in self._ERR_WORDS):
+            return 'error'
+        if any(w in text for w in self._WARN_WORDS):
+            return 'warning'
+        return None
+
+    def _write(self, line):
+        try:
+            with open(AI_ERRORS_FILE, 'a', encoding='utf-8') as fh:
+                fh.write(json.dumps(line, ensure_ascii=True) + "\n")
+            self.lines_written += 1
+            if os.path.getsize(AI_ERRORS_FILE) > self.MAX_BYTES:
+                with open(AI_ERRORS_FILE, 'r', encoding='utf-8') as fh:
+                    keep = fh.readlines()
+                with open(AI_ERRORS_FILE, 'w', encoding='utf-8') as fh:
+                    fh.writelines(keep[len(keep) // 2:])
+        except Exception:
+            pass   # never let the feed itself raise into the GUI
+
+    def poll(self):
+        try:
+            w = _console_capture._report_widget()
+            if w is None:
+                return
+            doc = w.document()
+            end = doc.characterCount() - 1
+            backlog = False
+            if self._pos is None:
+                self._pos, backlog = 0, True
+            elif end < self._pos or (self._tail and
+                                     w.toPlainText()[max(0, self._pos - len(self._tail)):self._pos] != self._tail):
+                # panel cleared or trimmed from the top: find our place, else rescan
+                text = w.toPlainText()
+                idx = text.rfind(self._tail) if self._tail else -1
+                self._pos = idx + len(self._tail) if idx >= 0 else 0
+            if end <= self._pos:
+                return
+            block = doc.findBlock(self._pos)
+            if block.isValid() and block.position() < self._pos:
+                block = block.next()        # that line was handled last pass
+            active = App.ActiveDocument.Name if App.ActiveDocument else None
+            last_cmd = getattr(_state, 'last_command_id', None)
+            done = self._pos
+            while block.isValid() and block.position() < end:
+                text = block.text().strip()
+                if block == doc.lastBlock() and text:
+                    break                   # not finished yet - next pass
+                done = block.position() + block.length()
+                if text:
+                    colour = _report_line_colour(block)
+                    lvl = self._level(text, colour)
+                    if lvl:
+                        now = time.time()
+                        if self._last and self._last[0] == lvl and self._last[1] == text and now - self._last[2] < 2:
+                            self._last[3]['repeat'] = self._last[3].get('repeat', 1) + 1
+                            self._last = (lvl, text, now, self._last[3])
+                        else:
+                            if self._last and self._last[3].get('repeat', 1) > 1:
+                                self._write(dict(self._last[3], folded=True))
+                            line = {'time': datetime.now().isoformat(timespec='seconds'),
+                                    'level': lvl, 'text': text[:2000], 'document': active,
+                                    'last_command_id': last_cmd, 'backlog': backlog}
+                            self._write(line)
+                            self._last = (lvl, text, now, line)
+                block = block.next()
+            self._pos = min(done, end)
+            self._tail = w.toPlainText()[max(0, self._pos - 200):self._pos]
+        except Exception:
+            pass
+
+
+_error_feed = _ErrorFeed()
+
+
+def _start_error_feed(parent=None):
+    """Start (or keep) the 1 s Report View error feed. Safe to call twice."""
+    global _ai_error_feed_timer
+    try:
+        if _error_feed.started:
+            return True
+        _ai_error_feed_timer = QtCore.QTimer(parent)
+        _ai_error_feed_timer.timeout.connect(_error_feed.poll)
+        _ai_error_feed_timer.start(1000)
+        _error_feed.started = True
+        QtCore.QTimer.singleShot(200, _error_feed.poll)
+        App.Console.PrintMessage("[OK] Live error feed -> %s\n" % AI_ERRORS_FILE)
+        return True
+    except Exception as e:
+        App.Console.PrintWarning("[WARN] Live error feed failed to start: %s\n" % e)
+        return False
+
 
 
 def _append_report_file(entry, command_id=None, agent_id=None):
@@ -7766,6 +8187,10 @@ def generate_ai_context_summary():
             f.write("  AIBridge.memory_checkpoint()  -> flush + re-embed into the .FCStd\n")
             f.write("  AIBridge.memory_stop()        -> embed and stop\n")
             f.write("  AIBridge.inventory()          -> measured summary of the model\n\n")
+            f.write("FORKS - frozen copies of the geometry, so a design can go back:\n")
+            f.write("  AIBridge.fork('what changed') -> save, then freeze <name>_Fnn.FCStd\n")
+            f.write("  AIBridge.forks()              -> every fork: number, date, note, file\n")
+            f.write("  Fork BEFORE every big redesign, and whenever the operator says 'fork'.\n\n")
             f.write("MULTICORE - heavy work runs in a SECOND FreeCAD process:\n")
             f.write("  job = AIBridge.capture()      -> whole+section images, headless worker\n")
             f.write("  AIBridge.capture_status(job)  -> manifest when the worker is done\n")
@@ -8269,6 +8694,7 @@ def _watchdog_loop():
                                 ef.write("%s  %s\n" % (stamp, msg))
                         except:
                             pass
+                        log_bridge_issue('watchdog_stall', msg)
                         try:
                             with open(watchdog_file, 'w',
                                       encoding='utf-8') as wf:
@@ -8442,6 +8868,9 @@ def start_ai_monitoring():
     _ai_logstatus_timer.start(2000)
     QtCore.QTimer.singleShot(300, refresh_log_tree_status)
 
+    # v5.0.38: live error feed - every red/orange Report View line to ai_errors.jsonl
+    _start_error_feed(parent)
+
     # v3.3.3: background GUI-freeze watchdog (daemon; detect/warn, never blocks)
     if getattr(Config, 'WATCHDOG_ENABLED', True):
         try:
@@ -8595,6 +9024,52 @@ def _tail_lines(path, max_bytes=1024 * 1024):
     return lines
 
 
+def _readiness_ping_roundtrip(timeout_s=3.0):
+    """v5.0.36: push one ping through the real inbox -> reader -> reply path.
+
+    Returns (status, detail). Appends a uniquely-ids ping to AI_INPUT_FILE,
+    runs process_ai_commands() and flush_result_buffer() exactly as the poll
+    timer does, then requires (a) the reader position at end of file and
+    (b) a pong carrying the probe id in AI_OUTPUT_FILE. Never OK by default.
+    """
+    if _processing_lock.locked():
+        return ('WARN', 'Probe skipped - the reader is busy (called from inside a command)')
+    import uuid
+    probe_id = 'readiness_probe_%s' % uuid.uuid4().hex[:12]
+    line = json.dumps({'type': 'ping', 'command_id': probe_id,
+                       'timestamp': datetime.now().isoformat()}) + '\n'
+    try:
+        with open(AI_INPUT_FILE, 'a', encoding='utf-8') as fh:
+            fh.write(line)
+    except Exception as e:
+        return ('FAIL', 'Could not write probe ping to inbox: %s' % e)
+    deadline = time.monotonic() + timeout_s
+    found = False
+    while time.monotonic() < deadline and not found:
+        try:
+            process_ai_commands()
+            flush_result_buffer()
+        except Exception as e:
+            return ('FAIL', 'Reader raised on probe ping: %s' % e)
+        try:
+            for out in _tail_lines(AI_OUTPUT_FILE, 256 * 1024)[-200:]:
+                if probe_id in out:
+                    found = True
+                    break
+        except Exception as e:
+            return ('FAIL', 'Reply file unreadable after probe: %s' % e)
+        if not found:
+            time.sleep(0.05)
+    size = os.path.getsize(AI_INPUT_FILE)
+    if _state.last_position < size:
+        return ('FAIL', 'Probe ping written but reader stopped at %d of %d bytes'
+                % (_state.last_position, size))
+    if not found:
+        return ('FAIL', 'Probe ping %s was read but no pong reached the reply file in %.1fs'
+                % (probe_id[-12:], timeout_s))
+    return ('OK', 'Probe ping %s answered' % probe_id[-12:])
+
+
 def run_readiness_checks():
     """Run every readiness check. Returns a list of (status, name, detail).
 
@@ -8624,12 +9099,22 @@ def run_readiness_checks():
         add('FAIL', 'Command polling', 'Could not read liveness: %s' % e)
 
     # 2. Reader position - has the Bridge read everything in its inbox?
+    #    v5.0.36: "nothing unread" proves nothing on an inbox Connect just
+    #    emptied, so when nothing is pending a ping is pushed through the
+    #    real reader and its pong looked for (_readiness_ping_roundtrip).
+    probe = None
     try:
         size = os.path.getsize(AI_INPUT_FILE)
         behind = size - _state.last_position
         idle = time.time() - os.path.getmtime(AI_INPUT_FILE)
         if behind <= 0:
-            add('OK', 'Inbox read', 'All %d bytes read' % size)
+            probe = _readiness_ping_roundtrip()
+            pst, pdetail = probe
+            if pst == 'OK':
+                add('OK', 'Inbox read', 'Probe ping read from inbox; reader at end (%d bytes)'
+                    % os.path.getsize(AI_INPUT_FILE))
+            else:
+                add(pst, 'Inbox read', pdetail)
         elif idle > 10:
             add('FAIL', 'Inbox read', '%d bytes unread for %.0fs - commands are waiting and nothing is reading them' % (behind, idle))
         else:
@@ -8681,14 +9166,20 @@ def run_readiness_checks():
                 % (len(missing), len(settled), ', '.join(m[:8] for m in missing[-3:])))
         elif settled:
             add('OK', 'Every command answered', 'Last %d read command(s) each have a reply' % len(settled))
+        elif probe is not None:
+            # v5.0.36: no history to audit - the probe ping is the evidence.
+            pst, pdetail = probe
+            add(pst, 'Every command answered',
+                'No past commands to audit; ' + (pdetail if pst != 'OK' else 'probe ping got its pong'))
         else:
-            add('OK', 'Every command answered', 'No settled commands in the inbox to check')
+            add('WARN', 'Every command answered',
+                'No settled commands and no probe ran - reply path not tested')
     except Exception as e:
         add('WARN', 'Every command answered', 'Could not compare inbox and replies: %s' % e)
 
     # 4. Sandbox - a blocked import must actually be refused.
     try:
-        ok_v, _err = _executor.validate_command('import os')
+        ok_v, _err = _executor.validate_command('import os', log=False)
         if ok_v:
             add('FAIL', 'Sandbox', "'import os' was ACCEPTED - the sandbox is not blocking")
         else:
@@ -8717,7 +9208,8 @@ def run_readiness_checks():
         if _console_capture._capturing:
             add('WARN', 'Report View capture', 'Skipped - a capture is already running')
         else:
-            marker = 'READINESS_MARK_%d' % int(time.time() * 1000)
+            marker = ('Readiness self-test message, ignore (READINESS_MARK_%d)'
+                      % int(time.time() * 1000))
             _console_capture.start()
             App.Console.PrintMessage(marker + "\n")
             cap = _console_capture.stop()
@@ -8741,6 +9233,32 @@ def run_readiness_checks():
     except Exception as e:
         add('FAIL', 'Reply file', str(e))
 
+    # 9. Live error feed (v5.0.38) - print a marker WARNING, it must land in
+    #    ai_errors.jsonl through the real feed path (panel -> colour -> file).
+    try:
+        if not _error_feed.started:
+            add('FAIL', 'Live error feed', 'Not running - press Connect')
+        else:
+            marker = ('PURPOSEFUL ERROR - readiness self-test of the error feed, ignore '
+                      '(READINESS_FEED_%d)' % int(time.time() * 1000))
+            App.Console.PrintWarning(marker + "\n")
+            _console_capture._pump()
+            _error_feed.poll()
+            found = None
+            if os.path.exists(AI_ERRORS_FILE):
+                with open(AI_ERRORS_FILE, 'r', encoding='utf-8') as fh:
+                    for ln in fh.readlines()[-200:]:
+                        if marker in ln:
+                            found = json.loads(ln)
+            if found and found.get('level') == 'warning':
+                add('OK', 'Live error feed', 'Marker warning landed in ai_errors.jsonl as a warning')
+            elif found:
+                add('FAIL', 'Live error feed', 'Marker landed but classified as %r' % found.get('level'))
+            else:
+                add('FAIL', 'Live error feed', 'Marker warning did NOT reach %s' % AI_ERRORS_FILE)
+    except Exception as e:
+        add('FAIL', 'Live error feed', 'Check raised: %s' % e)
+
     # 8. Learning store - informational; a count is not a capability.
     try:
         n = _learning_system.get_stats().get('total_patterns', 0)
@@ -8750,6 +9268,34 @@ def run_readiness_checks():
             add('WARN', 'Learning store', 'Loaded but empty')
     except Exception as e:
         add('WARN', 'Learning store', 'Not readable: %s' % e)
+
+    # 10. Security filter (v5.0.39) - real samples through validate_command.
+    #     Legal names that merely END in a blocked word must pass; the real
+    #     calls must still be refused. Exercised, not asserted.
+    try:
+        ex = SecureCommandExecutor()
+        must_pass = ["def _reopen():\n    pass\n_reopen()",
+                     "x = 'a'\nprofile(x) if False else None",
+                     "FreeCAD.openDocument('C:/a.FCStd')",
+                     "obj.makefile(1) if False else None"]
+        must_block = ["f = open('x.txt')", "import io\nio.open('x')",
+                      "eval('1')", "import os"]
+        bad = []
+        for s in must_pass:
+            ok, err = ex.validate_command(s, log=False)
+            if not ok:
+                bad.append('refused legal code %r (%s)' % (s.split('\n')[0], err))
+        for s in must_block:
+            ok, err = ex.validate_command(s, log=False)
+            if ok:
+                bad.append('ALLOWED blocked code %r' % s)
+        if bad:
+            add('FAIL', 'Security filter', '; '.join(bad))
+        else:
+            add('OK', 'Security filter', '%d legal samples passed, %d blocked samples refused'
+                % (len(must_pass), len(must_block)))
+    except Exception as e:
+        add('FAIL', 'Security filter', 'Check raised: %s' % e)
 
     return checks
 
@@ -12314,11 +12860,120 @@ class _AgentAPI(object):
             raise RuntimeError(msg)
         return url or msg
 
+    # -- forks: frozen copies of the geometry (v5.0.37) ------------------------
+    FORK_LIST = "forks.md"
+
+    @staticmethod
+    def _fork_paths(doc):
+        fn = getattr(doc, "FileName", "") or ""
+        if not fn:
+            raise ValueError("save the document first; a fork is a copy of "
+                             "the saved file, kept beside it")
+        folder = os.path.dirname(fn)
+        stem = os.path.splitext(os.path.basename(fn))[0]
+        return fn, folder, stem
+
+    def forks(self, doc=None):
+        """Every fork of DOC (default: active), oldest first, as a list of
+        dicts: fork, file, path, bytes, saved, note. Notes come from
+        <name>.ai_log/forks.md when it exists."""
+        doc = doc or App.ActiveDocument
+        if doc is None:
+            raise ValueError("no active document")
+        fn, folder, stem = self._fork_paths(doc)
+        notes = {}
+        try:
+            listing = os.path.join(log_dir_path(doc), self.FORK_LIST)
+            if os.path.isfile(listing):
+                with open(listing, encoding="utf-8") as fh:
+                    for line in fh:
+                        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                        if len(cells) >= 4 and cells[0].startswith("F") and cells[0][1:].isdigit():
+                            notes[cells[0]] = cells[2]
+        except BaseException:
+            pass
+        out = []
+        for p in sorted(glob.glob(os.path.join(folder, glob.escape(stem) + "_F[0-9][0-9]*.FCStd"))):
+            tag = os.path.splitext(os.path.basename(p))[0][len(stem) + 1:]
+            if not (tag.startswith("F") and tag[1:].isdigit()):
+                continue
+            out.append({"fork": tag, "file": os.path.basename(p), "path": p,
+                        "bytes": os.path.getsize(p),
+                        "saved": time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(p))),
+                        "note": notes.get(tag, "")})
+        return out
+
+    def fork(self, note, doc=None):
+        """Freeze DOC as it is now. Saves DOC, notes the fork in its project
+        log (when logging runs) so the history travels inside the copy, then
+        copies the .FCStd to <name>_Fnn.FCStd beside it and checks the copy
+        opens as a FreeCAD archive. Returns a dict: fork, path, bytes, note.
+        Keep working in the original; open a fork and Save As to go back."""
+        import zipfile
+        doc = doc or App.ActiveDocument
+        if doc is None:
+            raise ValueError("no active document")
+        note = " ".join(str(note or "").split())
+        if not note:
+            raise ValueError("say what this fork captures, e.g. "
+                             "fork('herringbone motor drive + collar')")
+        fn, folder, stem = self._fork_paths(doc)
+        taken = [int(f["fork"][1:]) for f in self.forks(doc)]
+        num = (max(taken) + 1) if taken else 1
+        tag = "F%02d" % num
+        dest = os.path.join(folder, "%s_%s.FCStd" % (stem, tag))
+        if os.path.exists(dest):
+            raise RuntimeError("%s already exists; refusing to overwrite a fork" % dest)
+        # the note goes in first, so the frozen copy carries its own history
+        log = LOGS.get(doc.Name)
+        if log is not None:
+            log.entry("fork", "FORK %s -> %s : %s" % (tag, os.path.basename(dest), note), fenced=False)
+            try:
+                log.checkpoint("fork %s" % tag)
+                embed_log(log)
+            except BaseException as e:
+                App.Console.PrintWarning("AI Bridge fork: log checkpoint failed (%s); "
+                                         "the fork is still taken\n" % e)
+        doc.save()
+        shutil.copy2(fn, dest)
+        # prove the copy is a whole FreeCAD archive, not just a file of the right name
+        with zipfile.ZipFile(dest) as z:
+            bad = z.testzip()
+            names = z.namelist()
+        if bad is not None or "Document.xml" not in names:
+            try:
+                os.remove(dest)
+            except BaseException:
+                pass
+            raise RuntimeError("fork copy failed verification (bad member %s, Document.xml %s); "
+                               "removed it" % (bad, "Document.xml" in names))
+        size = os.path.getsize(dest)
+        try:
+            ldir = log_dir_path(doc)
+            os.makedirs(ldir, exist_ok=True)
+            listing = os.path.join(ldir, self.FORK_LIST)
+            new = not os.path.isfile(listing)
+            with open(listing, "a", encoding="utf-8") as fh:
+                if new:
+                    fh.write("# Forks of %s\n\nFrozen copies of the geometry. To go back: open the fork, "
+                             "Save As a new name, carry on.\n\n| fork | saved | note | file |\n"
+                             "|---|---|---|---|\n" % os.path.basename(fn))
+                fh.write("| %s | %s | %s | %s |\n" % (tag, time.strftime("%Y-%m-%d %H:%M"),
+                                                       note.replace("|", "/"), os.path.basename(dest)))
+        except BaseException as e:
+            App.Console.PrintWarning("AI Bridge fork: could not write %s (%s)\n" % (self.FORK_LIST, e))
+        App.Console.PrintMessage("AI Bridge: fork %s saved -> %s (%d bytes)\n" % (tag, dest, size))
+        return {"fork": tag, "path": dest, "bytes": size, "note": note}
+
     def help(self):
         """One screen: every verb and what it does."""
         return (
             "App.AIBridge -- agent verbs (also pre-loaded as AIBridge in "
             "execute commands)\n"
+            "\n"
+            "FORKS (frozen copies of the geometry, beside the .FCStd):\n"
+            "  fork('what changed')         save, then freeze <name>_Fnn.FCStd\n"
+            "  forks()                      every fork: number, date, note, file\n"
             "\n"
             "PARAMETRIC MEMORY (travels with the document):\n"
             "  memory_recall(doc=None)      what this document already knows\n"
@@ -13263,8 +13918,12 @@ def prevalidate_command(code):
     if len(code) > Config.MAX_COMMAND_LENGTH:
         return False, "command exceeds MAX_COMMAND_LENGTH (%d chars)" % Config.MAX_COMMAND_LENGTH
 
+    # v5.0.39: same whole-name rule as SecureCommandExecutor.validate_command
+    import re as _re
+    low = code.lower()
     for pattern in Config.FORBIDDEN_PATTERNS:
-        if pattern in code:
+        rx = (r'(?<![a-z0-9_])' if (pattern[0].isalnum() or pattern[0] == '_') else '') + _re.escape(pattern)
+        if _re.search(rx, low):
             return False, "blocked pattern '%s' (sandbox would reject this)" % pattern
 
     if 'App.ActiveDocument' not in code and 'App.newDocument' not in code:
@@ -17162,6 +17821,9 @@ def _enforce_operator_prefs():
         return []
 
 
+_OPTIONAL_TOOL_DOCKS = frozenset(("Clipping",))
+
+
 def _enforce_ui_layout():
     """v5.0.26: put the operator's dock panels back where they belong.
 
@@ -17193,7 +17855,10 @@ def _enforce_ui_layout():
         for grp in layout.get("docks", []):
             area = area_of[grp["area"]]
             docks = [by_title.get(t) for t in grp["tabs"]]
-            missing += [t for t, d in zip(grp["tabs"], docks) if d is None]
+            # v5.0.38: tool panels exist only while their tool is open
+            # (Clipping = View > Clipping plane). Absent is normal, not missing.
+            missing += [t for t, d in zip(grp["tabs"], docks)
+                        if d is None and t not in _OPTIONAL_TOOL_DOCKS]
             docks = [d for d in docks if d is not None]
             if not docks:
                 continue
