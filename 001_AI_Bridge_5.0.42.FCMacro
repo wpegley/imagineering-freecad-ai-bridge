@@ -1,10 +1,22 @@
 # -*- coding: utf-8 -*-
-__Version__ = '5.0.41'
+__Version__ = '5.0.42'
 """
 FreeCAD AI Bridge - Industrial Grade Edition
 Author: Imagineering (built with Claude Code)
-Version: 5.0.41 - Imagineering Edition (Ollama / Local AI)
-Date: 2026-12-02
+Version: 5.0.42 - Imagineering Edition (Ollama / Local AI)
+Date: 2026-12-03
+
+CHANGES IN v5.0.42 (2026-12-03) - THE PROJECT LOG NO LONGER FREEZES FREECAD:
+======================================
+Operator report: FreeCAD "dropping off" when logging. The watchdog stack dumps
+put start freezes of 20 s and more in measure_health(): it ran OCCT isValid()
+on every shape, assemblies included, with no time limit, twice per start, and
+again on every pause and save.
+  * measure_health: isValid() stops at HEALTH_BUDGET_S (1 s), containers are
+    skipped (their parts are checked), and one result serves both readers.
+  * The log and _RESUME.md say how many shapes were NOT checked, and never
+    claim everything is valid when some were skipped.
+  * measure_solids no longer runs isValid() a second time; its budget is 2 s.
 
 CHANGES IN v5.0.41 (2026-12-02) - DELIBERATE TEST ERRORS SAY SO:
 ======================================
@@ -747,7 +759,7 @@ NOTE: These are REFERENCE resources. AI should not create/modify library
 __Name__ = 'AI Bridge - Self-Learning & Self-Healing'
 __Comment__ = 'The AI Bridge: lets an external AI agent drive this FreeCAD session over a JSONL command channel, with a live activity view, learning store and local Ollama support'
 __Author__ = 'Imagineering'
-__Version__ = '5.0.41'
+__Version__ = '5.0.42'
 __Date__ = '2026-11-17'
 __License__ = 'MIT'
 __Web__ = ''
@@ -1383,7 +1395,7 @@ _self_healing = None
 
 class Config:
     """Production-ready configuration with safe defaults"""
-    VERSION = "5.0.41"  # SINGLE SOURCE OF TRUTH for the Bridge version
+    VERSION = "5.0.42"  # SINGLE SOURCE OF TRUTH for the Bridge version
     #                    user-facing string (TTS, GUI title, console banner)
     #                    derives from this. Bump ONLY here.
     #                    3.3.0: Imagineering GUI rebrand. Prev 3.2.0: self-learning
@@ -11694,7 +11706,8 @@ def embed_log(log):
 import math
 import time
 
-INVENTORY_BUDGET_S = 3.0        # wall clock for all shape reads together
+HEALTH_BUDGET_S = 1.0           # wall clock for all isValid() calls together
+INVENTORY_BUDGET_S = 2.0        # wall clock for all shape reads together
 INVENTORY_MAX_ROWS = 200        # rows per table in the report
 _INV_TTL_S = 5.0                # one measurement serves resume + log entry
 
@@ -12083,7 +12096,6 @@ def measure_solids(doc, budget_s=INVENTORY_BUDGET_S):
                 "com": App.Vector(cx / vol, cy / vol, cz / vol),
                 "bbox": (None if lo[0] is None
                          else (lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])),
-                "valid": bool(sh.isValid()),
                 "density": dens,
                 "density_src": dsrc,
                 "mass": (vol * dens) if dens else None,
@@ -12187,27 +12199,53 @@ def measure_knobs(doc):
     return aliases, bindings
 
 
-def measure_health(doc):
+_HEALTH_CACHE = {"key": None, "t": 0.0, "bad": None, "unchecked": 0}
+
+
+def measure_health(doc, budget_s=None):
     """Anything already wrong, so an agent does not mistake a fault it
-    inherited for one it caused."""
-    bad = []
+    inherited for one it caused. Returns (bad, unchecked).
+
+    isValid() is the dearest call in the inventory and runs on the GUI
+    thread, so it has its own budget. Shapes it did not reach are counted in
+    `unchecked`; readers must not report those as valid.
+    """
+    if budget_s is None:
+        budget_s = HEALTH_BUDGET_S
+    try:
+        key = (doc.Name, len(doc.Objects))
+    except BaseException:
+        key = None
+    if (key is not None and _HEALTH_CACHE["key"] == key
+            and (time.time() - _HEALTH_CACHE["t"]) < _INV_TTL_S):
+        return _HEALTH_CACHE["bad"], _HEALTH_CACHE["unchecked"]
+    t0 = time.time()
+    bad, unchecked = [], 0
     for obj in (getattr(doc, "Objects", None) or ()):
         try:
             flags = [s for s in (getattr(obj, "State", None) or ())
                      if s != "Up-to-date"]
-            sh = getattr(obj, "Shape", None)
-            if sh is not None:
-                if sh.isNull():
-                    if getattr(obj, "TypeId", "").startswith("Part"):
-                        flags.append("empty shape")
-                elif not sh.isValid():
-                    flags.append("shape OCCT calls invalid")
+            typ = getattr(obj, "TypeId", "?")
+            # A container's Shape is its children over again.
+            if (typ not in _INV_CONTAINER_TYPES
+                    and "Shape" in (getattr(obj, "PropertiesList", None)
+                                    or ())):
+                if time.time() - t0 > budget_s:
+                    unchecked += 1
+                else:
+                    sh = obj.Shape
+                    if sh.isNull():
+                        if typ.startswith("Part"):
+                            flags.append("empty shape")
+                    elif not sh.isValid():
+                        flags.append("shape OCCT calls invalid")
             if flags:
-                bad.append((obj.Name, getattr(obj, "TypeId", "?"),
-                            ", ".join(flags)))
+                bad.append((obj.Name, typ, ", ".join(flags)))
         except BaseException:
             continue
-    return bad
+    _HEALTH_CACHE.update(key=key, t=time.time(), bad=bad,
+                         unchecked=unchecked)
+    return bad, unchecked
 
 
 def measure_census(doc):
@@ -12395,11 +12433,6 @@ def _inv_mass(rows, tot, notes):
                 "them to be weighed, this is why they were not:"]
         for r in rejected[:INVENTORY_MAX_ROWS]:
             out.append("- `%s`: %s" % (r["name"], r["density_src"]))
-    invalid = [r for r in rows if not r["valid"]]
-    if invalid:
-        out += ["", "OCCT calls these shapes invalid, so their numbers above "
-                "should not be trusted: %s"
-                % ", ".join("`%s`" % r["name"] for r in invalid)]
     if notes:
         out += [""] + ["- %s" % n for n in notes]
     return out + [""]
@@ -12447,8 +12480,15 @@ def _inv_structure(doc):
 
 
 def _inv_health(doc):
-    bad = measure_health(doc)
+    bad, unchecked = measure_health(doc)
     out = ["### State", ""]
+    if unchecked:
+        out += ["%d shapes were NOT checked for validity: the %.1f s budget "
+                "ran out. Nothing below says anything about those."
+                % (unchecked, HEALTH_BUDGET_S), ""]
+    if not bad and unchecked:
+        return out + ["No fault was found in the objects that were checked.",
+                      ""]
     if not bad:
         return out + ["Every object is up to date with a valid shape. "
                       "Anything that breaks from here was caused by work "
@@ -12458,6 +12498,9 @@ def _inv_health(doc):
             "| object | type | what is wrong |", "|---|---|---|"]
     for name, typ, flags in bad[:INVENTORY_MAX_ROWS]:
         out.append("| `%s` | %s | %s |" % (name, typ, flags))
+    if any("invalid" in f for _n, _t, f in bad):
+        out += ["", "Do not trust the volume or mass given above for a shape "
+                "OCCT calls invalid."]
     return out + [""]
 
 
@@ -12495,7 +12538,7 @@ def inventory_summary(doc, budget_s=INVENTORY_BUDGET_S):
             type(exc).__name__, exc)
     counts, modules = measure_census(doc)
     aliases, bindings = measure_knobs(doc)
-    bad = measure_health(doc)
+    bad, unchecked = measure_health(doc)
     out = ["the document as it was found, before any work in this session:",
            "- objects: %d, modules: %s"
            % (sum(counts.values()), ", ".join(modules) or "none"),
@@ -12520,6 +12563,9 @@ def inventory_summary(doc, budget_s=INVENTORY_BUDGET_S):
     out.append("- parametric: %d spreadsheet aliases, %d expression bindings"
                % (len(aliases), len(bindings)))
     out.append("- not clean on arrival: %d objects" % len(bad))
+    if unchecked:
+        out.append("- %d shapes were not checked for validity: the %.1f s "
+                   "budget ran out" % (unchecked, HEALTH_BUDGET_S))
     for n in notes[:8]:
         out.append("- %s" % n)
     out.append("The full inventory is in %s." % RESUME_NAME)

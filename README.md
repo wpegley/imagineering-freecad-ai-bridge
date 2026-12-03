@@ -96,7 +96,7 @@ on another machine still answers `memory_recall()`.
 
 ## Install
 
-Copy `001_AI_Bridge_5.0.41.FCMacro` into your FreeCAD macro directory
+Copy `001_AI_Bridge_5.0.42.FCMacro` into your FreeCAD macro directory
 and run it. The I/O directory is created under FreeCAD's own per-version
 app-data path; nothing is written outside it unless you point the
 Locations tab somewhere else.
@@ -174,6 +174,12 @@ thread until it finishes. The watchdog reports the freeze; it cannot
 stop it.
 
 ## Changes
+
+**5.0.42** — The project log no longer freezes FreeCAD on large models.
+Starting, pausing or saving with the log on ran a full geometry check on
+every shape with no time limit. The check now has a one-second budget, and
+the log says how many shapes it did not reach. On a 193-object assembly,
+starting the log went from 32.5 s to 3.5 s.
 
 **5.0.39 – 5.0.41** — The security filter matches whole names, so a helper
 called `_reopen()` or `profile()` is no longer refused as `open()` or
