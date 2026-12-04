@@ -11,6 +11,9 @@ assistant, a local Ollama model, a shell script.
 Tested on FreeCAD 26.3. Single file, no dependencies beyond what FreeCAD
 already ships.
 
+The AI Bridge is free. If it helps you, you can
+[support it on Ko-fi](https://ko-fi.com/imagineering_au).
+
 ---
 
 ## Why it exists
