@@ -99,7 +99,7 @@ on another machine still answers `memory_recall()`.
 
 ## Install
 
-Copy `001_AI_Bridge_5.0.46.FCMacro` into your FreeCAD macro directory
+Copy `001_AI_Bridge_5.0.47.FCMacro` into your FreeCAD macro directory
 and run it. The I/O directory is created under FreeCAD's own per-version
 app-data path; nothing is written outside it unless you point the
 Locations tab somewhere else.
@@ -177,6 +177,14 @@ thread until it finishes. The watchdog reports the freeze; it cannot
 stop it.
 
 ## Changes
+
+**5.0.47** — Bill of materials. `part_numbers` action `bom` builds a "BOM"
+sheet inside the document: part number first, then version, description,
+quantity, source, supplier, each, total, notes and print file. Supplier and
+prices typed in by hand survive a rebuild; `extras` adds bought items that
+are not modelled. The tree shows the plain number ("12 Bracket"); the
+prefix appears once, on the document title and the BOM heading. Every AI
+is now told to keep documents inside the .FCStd rather than as loose files.
 
 **5.0.46** — Part numbers lead the tree name ("PRT-012 Bracket"), not only
 the Description column, so a numbered model reads as numbered.

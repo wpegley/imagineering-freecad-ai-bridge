@@ -1,10 +1,27 @@
 # -*- coding: utf-8 -*-
-__Version__ = '5.0.46'
+__Version__ = '5.0.47'
 """
 FreeCAD AI Bridge - Industrial Grade Edition
 Author: Imagineering (built with Claude Code)
-Version: 5.0.46 - Imagineering Edition (Ollama / Local AI)
+Version: 5.0.47 - Imagineering Edition (Ollama / Local AI)
 Date: 2026-12-05
+
+CHANGES IN v5.0.47 (2026-12-05) - BOM SHEET, SHORT NUMBERS, ONE FILE:
+
+Operator requests: part number first in the list as on a manufacturing
+drawing, a supplier column, the same number in the tree without the prefix
+repeated on every part, and everything kept inside the one .FCStd.
+  * part_numbers action 'bom' builds the sheet "BOM": Part no., Version,
+    Description, Qty, Source, Supplier, Each, Total, Notes, Print file,
+    Objects, with a total. Supplier, Each and Notes typed in by hand
+    survive a rebuild.
+  * Every part in the tree reads "12 Name". The prefix appears once, in
+    brackets, on the document title and the BOM heading: "Part no. (PRT)".
+  * New rule sent to every AI: anything that fits in the .FCStd (PDF,
+    picture, parts list, notes) goes inside it, not in a loose file.
+  * extras= adds bought things that are not modelled (belt roll, fastener
+    kit) with their own part numbers; costs= sets supplier/each for parts.
+  * Readiness check 11 now also builds a BOM and checks the item numbers.
 
 CHANGES IN v5.0.46 (2026-12-05) - PART NUMBER IN THE TREE NAME:
 
@@ -795,7 +812,7 @@ NOTE: These are REFERENCE resources. AI should not create/modify library
 __Name__ = 'AI Bridge - Self-Learning & Self-Healing'
 __Comment__ = 'The AI Bridge: lets an external AI agent drive this FreeCAD session over a JSONL command channel, with a live activity view, learning store and local Ollama support'
 __Author__ = 'Imagineering'
-__Version__ = '5.0.46'
+__Version__ = '5.0.47'
 __Date__ = '2026-11-17'
 __License__ = 'MIT'
 __Web__ = ''
@@ -1431,7 +1448,7 @@ _self_healing = None
 
 class Config:
     """Production-ready configuration with safe defaults"""
-    VERSION = "5.0.46"  # SINGLE SOURCE OF TRUTH for the Bridge version
+    VERSION = "5.0.47"  # SINGLE SOURCE OF TRUTH for the Bridge version
     #                    user-facing string (TTS, GUI title, console banner)
     #                    derives from this. Bump ONLY here.
     #                    3.3.0: Imagineering GUI rebrand. Prev 3.2.0: self-learning
@@ -6522,7 +6539,7 @@ def process_ai_commands():
                             pr = part_numbers(
                                 **{k: command_data[k] for k in
                                    ('action', 'doc', 'objects', 'prefix', 'source',
-                                    'description', 'note', 'level')
+                                    'description', 'note', 'level', 'extras', 'costs')
                                    if command_data.get(k) is not None})
                             ok_ = True
                         except Exception as e:
@@ -9214,8 +9231,7 @@ def _pn_tag(obj):
     # could not see Label2 and read the model as unnumbered. Any older
     # number at the front is replaced, so detach/renumber stays tidy.
     obj.Label2 = '%s v%s' % (obj.PartNumber, obj.PartVersion)
-    if obj.PartNumber and not obj.Label.startswith(obj.PartNumber + ' '):
-        obj.Label = obj.PartNumber + ' ' + _PN_LABEL_RE.sub('', obj.Label)
+    _pn_label(obj)      # v5.0.47: '12 Name'; prefix once on the document
 
 
 def _pn_bump(ver, level='patch'):
@@ -9396,6 +9412,185 @@ def _pn_detach(doc, names):
     return _pn_assign(doc, [o.Name for o in objs])
 
 
+# ----------------------------------------------------------------------------
+# v5.0.47: the bill of materials (BOM) and short part numbers in the tree.
+#
+# Operator request: "the very first column should be part number, and there
+# should be corresponding numbers in the tree. This is how manufacturing
+# drawings are done." And: the prefix (LSR) on every part "is a redundant
+# feature ... we need the part number as a number". So the tree reads
+# "12 Bracket", the prefix appears once in brackets on the document title and
+# the BOM heading, and the BOM's first column is the part number.
+#
+# Rows follow part number order and numbers are never reused, so a new part
+# always goes on the end. Bought things that are not modelled (a roll of
+# belt, a fastener kit, safety glasses) are rows of their own with a number
+# from the same counter. Supplier, Each and Notes typed into the sheet by
+# hand are kept when the sheet is rebuilt.
+# ----------------------------------------------------------------------------
+PN_BOM_SHEET = 'BOM'
+PN_BOM_HEAD = ('Part no.', 'Version', 'Description', 'Qty', 'Source',
+               'Supplier', 'Each', 'Total', 'Notes', 'Print file', 'Objects')
+PN_BOM_WIDTHS = (70, 60, 330, 45, 60, 150, 65, 70, 330, 300, 250)
+_PN_OLD_ITEM_RE = re.compile(r'^#\d+ ')
+
+
+def _pn_short(num):
+    """'LSR-012' -> '12'. The prefix is shown once, at the top, not on every part."""
+    m = re.search(r'(\d+)$', num or '')
+    return str(int(m.group(1))) if m else (num or '')
+
+
+def _pn_label(obj):
+    """'12 Name': the part number as a plain number, then the name.
+
+    Older forms ('#12 ...', 'LSR-012 ...') are cleaned up. A leading number is
+    only removed when it is this part's own number, so a name such as
+    '2020 rail' is left alone.
+    """
+    lab = _PN_LABEL_RE.sub('', _PN_OLD_ITEM_RE.sub('', obj.Label))
+    short = _pn_short(obj.PartNumber)
+    if short and lab.startswith(short + ' '):
+        lab = lab[len(short) + 1:]
+    want = (short + ' ' + lab) if short else lab
+    if obj.Label != want:
+        obj.Label = want
+
+
+def _pn_prefix_on_doc(doc):
+    """Show the prefix once, in brackets, on the document's tree title."""
+    pre = getattr(doc, 'PartNumberPrefix', '') or ''
+    if pre and not doc.Label.endswith('(%s)' % pre):
+        doc.Label = re.sub(r' \([A-Za-z0-9_-]{1,12}\)$', '', doc.Label) + ' (%s)' % pre
+
+
+def _pn_cell(sheet, addr):
+    try:
+        v = sheet.getContents(addr)
+    except Exception:
+        return ''
+    if v.startswith("'"):
+        v = v[1:]
+    return v
+
+
+def _pn_text(v):
+    v = '' if v is None else str(v)
+    return v if v.startswith('=') else "'" + v
+
+
+def _pn_bom_read(doc):
+    """Rows already in the BOM sheet, by full part number."""
+    sh = doc.getObject(PN_BOM_SHEET)
+    rows = {}
+    if sh is None:
+        return rows
+    pre = getattr(doc, 'PartNumberPrefix', '') or 'PRT'
+    r = 2
+    while r < 5000:
+        num = _pn_cell(sh, 'A%d' % r)
+        if not num or _pn_cell(sh, 'C%d' % r) == 'TOTAL':
+            break
+        if num.isdigit():
+            num = '%s-%03d' % (pre, int(num))
+        rows[num] = {k: _pn_cell(sh, '%s%d' % (c, r)) for k, c in (
+            ('version', 'B'), ('description', 'C'), ('qty', 'D'), ('source', 'E'),
+            ('supplier', 'F'), ('each', 'G'), ('notes', 'I'), ('file', 'J'))}
+        r += 1
+    return rows
+
+
+def _pn_next_number(doc):
+    if 'PartNumberPrefix' not in doc.PropertiesList:
+        raise ValueError('number the model first: part_numbers("assign")')
+    doc.PartNumberLast = doc.PartNumberLast + 1
+    return '%s-%03d' % (doc.PartNumberPrefix or 'PRT', doc.PartNumberLast)
+
+
+def _pn_order(num):
+    m = re.search(r'(\d+)$', num)
+    return (re.sub(r'\d+$', '', num), int(m.group(1)) if m else 0, num)
+
+
+def _pn_bom(doc, extras=None, costs=None):
+    """Build or refresh the BOM sheet; the tree shows each part's number.
+
+    extras  bought things that are not modelled: list of dicts with
+            description, qty, source, supplier, each, notes and optionally
+            number. A row with the same number, or the same description,
+            is updated instead of added twice.
+    costs   {part number: {supplier, each, notes, file}} for modelled parts.
+    """
+    old = _pn_bom_read(doc)
+    groups = _pn_groups(doc)
+    rows = {}
+    for num, objs in groups.items():
+        o, keep = objs[0], old.get(num, {})
+        rows[num] = {'version': o.PartVersion, 'description': o.PartDescription,
+                     'qty': str(len(objs)), 'source': o.PartSource,
+                     'supplier': keep.get('supplier', ''), 'each': keep.get('each', ''),
+                     'notes': keep.get('notes', ''), 'file': keep.get('file', ''),
+                     'objects': ', '.join(q.Name for q in objs)[:250]}
+    for num, keep in old.items():          # earlier non-modelled rows stay
+        if num not in rows:
+            r = dict(keep)
+            r['objects'] = ''
+            rows[num] = r
+    added = []
+    for e in extras or []:
+        desc = str(e.get('description', '')).strip()
+        if not desc:
+            raise ValueError('every extra needs a description')
+        num = e.get('number') or next(
+            (n for n, r in rows.items() if not r.get('objects') and r['description'] == desc), None)
+        if num and num in groups:
+            raise ValueError('%s is a modelled part; set its cost with costs=' % num)
+        if not num:
+            num = _pn_next_number(doc)
+            added.append(num)
+        r = rows.setdefault(num, {'version': '', 'objects': '', 'file': ''})
+        r.update({'description': desc, 'qty': str(e.get('qty', 1)),
+                  'source': e.get('source', 'buy'), 'supplier': e.get('supplier', ''),
+                  'each': str(e.get('each', '')), 'notes': e.get('notes', '')})
+    for num, c in (costs or {}).items():
+        if num not in rows:
+            raise ValueError('no part %s' % num)
+        for k in ('supplier', 'each', 'notes', 'file'):
+            if k in c:
+                rows[num][k] = str(c[k])
+    order = sorted(rows, key=_pn_order)
+    sh = doc.getObject(PN_BOM_SHEET) or doc.addObject('Spreadsheet::Sheet', PN_BOM_SHEET)
+    sh.Label = 'BOM (bill of materials)'
+    sh.clearAll()
+    pre = getattr(doc, 'PartNumberPrefix', '') or ''
+    for c, h, w in zip('ABCDEFGHIJK', PN_BOM_HEAD, PN_BOM_WIDTHS):
+        if h == 'Part no.' and pre:
+            h = 'Part no. (%s)' % pre
+        sh.set('%s1' % c, _pn_text(h))
+        sh.setStyle('%s1' % c, 'bold')
+        sh.setColumnWidth(c, w)
+    for i, num in enumerate(order, 2):
+        r = rows[num]
+        sh.set('A%d' % i, _pn_short(num))
+        for c, k in (('B', 'version'), ('C', 'description'), ('E', 'source'),
+                     ('F', 'supplier'), ('I', 'notes'), ('J', 'file'), ('K', 'objects')):
+            sh.set('%s%d' % (c, i), _pn_text(r.get(k, '')))
+        sh.set('D%d' % i, r.get('qty', '') or '0')
+        sh.set('G%d' % i, r.get('each', '') or '0')
+        sh.set('H%d' % i, '=D%d*G%d' % (i, i))
+        for o in groups.get(num, []):
+            _pn_label(o)
+    t = len(order) + 2
+    sh.set('C%d' % t, "'TOTAL")
+    sh.setStyle('C%d' % t, 'bold')
+    sh.set('H%d' % t, '=sum(H2:H%d)' % (t - 1))
+    sh.setAlias('H%d' % t, 'BOM_Total')
+    _pn_prefix_on_doc(doc)
+    doc.recompute()
+    return {'rows': len(order), 'modelled': len(groups), 'not_modelled': len(order) - len(groups),
+            'added_numbers': added, 'sheet': sh.Name, 'total': sh.get('BOM_Total')}
+
+
 def _pn_list(doc):
     rows = []
     for num, objs in sorted(_pn_groups(doc).items()):
@@ -9407,7 +9602,8 @@ def _pn_list(doc):
 
 
 def part_numbers(action='list', doc=None, objects=None, prefix=None, source=None,
-                 description=None, note='Geometry changed', level='patch'):
+                 description=None, note='Geometry changed', level='patch',
+                 extras=None, costs=None):
     """Part numbers and versions for a document (the active one by default).
 
     assign  number every solid that has none; identical solids share a number
@@ -9415,6 +9611,10 @@ def part_numbers(action='list', doc=None, objects=None, prefix=None, source=None
     revise  bump changed parts, or the named objects/numbers (note, level)
     detach  give named copies a number of their own
     list    the parts, with version, quantity and source
+    bom     build the BOM sheet (item, part number, ..., supplier, each,
+            total) and put the item number in front of every part in the
+            tree. extras: bought things that are not modelled; costs:
+            supplier/each/notes for modelled part numbers
     """
     if isinstance(doc, str):
         doc = App.getDocument(doc)
@@ -9425,14 +9625,16 @@ def part_numbers(action='list', doc=None, objects=None, prefix=None, source=None
         return _pn_list(doc)
     if action == 'check':
         return _pn_check(doc)
-    if action not in ('assign', 'revise', 'detach'):
-        raise ValueError('action must be assign, check, revise, detach or list')
+    if action not in ('assign', 'revise', 'detach', 'bom'):
+        raise ValueError('action must be assign, check, revise, detach, bom or list')
     doc.openTransaction('Part numbers: %s' % action)
     try:
         if action == 'assign':
             r = _pn_assign(doc, objects, prefix, source, description)
         elif action == 'revise':
             r = _pn_revise(doc, objects, note, level)
+        elif action == 'bom':
+            r = _pn_bom(doc, extras, costs)
         else:
             if not objects:
                 raise ValueError('detach needs objects')
@@ -9535,6 +9737,16 @@ def _readiness_part_numbers():
                 '1.0.01', '1.0.01', '1.0.00'):
             bad.append('versions after a change are %s, %s, %s' % (
                 d.A1.PartVersion, d.A2.PartVersion, d.M.PartVersion))
+        b = part_numbers('bom', d, extras=[{'description': 'Glue', 'qty': 2, 'each': 1.5}],
+                         costs={d.A1.PartNumber: {'each': 4}})
+        b2 = part_numbers('bom', d, extras=[{'description': 'Glue', 'qty': 3, 'each': 1.5}])
+        sh = d.getObject(PN_BOM_SHEET)
+        if (b['rows'], b2['rows']) != (3, 3):
+            bad.append('BOM rows %s then %s, want 3 and 3' % (b['rows'], b2['rows']))
+        if d.A1.Label != '1 A1' or d.M.Label != '2 M' or not d.Label.endswith('(TST)'):
+            bad.append('tree names lack item numbers: %s, %s' % (d.A1.Label, d.M.Label))
+        if abs(float(sh.get('BOM_Total')) - 12.5) > 1e-6:
+            bad.append('BOM total %s, want 12.5 (cost kept, extra updated)' % sh.get('BOM_Total'))
         if App.__dict__.get('_ai_bridge_part_observer') is None:
             bad.append('the save hook is not installed')
     finally:
@@ -14077,6 +14289,17 @@ CRITICAL EXECUTION RULES:
   datetime, PartDesign, Arch, TechDraw, Path, Spreadsheet.
 - BLOCKED: os, sys, subprocess, open(), eval(), exec().
 - Prefer ONE larger command over many small ones.
+
+ONE FILE -- KEEP THE PROJECT INSIDE THE .FCStd:
+- If a document can live inside the FreeCAD file, put it there: parts
+  lists as Spreadsheet::Sheet, drawings and PDFs as an
+  App::PropertyFileIncluded property (pictures also as an Image::ImagePlane),
+  notes as an App::TextDocument. Do it without being asked.
+- Do not leave the operator a trail of loose files on the drive. Write an
+  outside file only when another program must open it (an STL for the
+  slicer, a KiCad source), and say where it went.
+- Use part_numbers action "bom" for the parts list: first column is the
+  part number, the tree shows the same number ("12 Bracket").
 
 BACKUPS -- YOUR JOB TO RAISE, NOT THE OPERATOR'S TO REMEMBER:
 - LIVE DOCUMENT STATE below carries a "Backup" line. When it says a fork
