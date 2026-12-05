@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
-__Version__ = '5.0.45'
+__Version__ = '5.0.46'
 """
 FreeCAD AI Bridge - Industrial Grade Edition
 Author: Imagineering (built with Claude Code)
-Version: 5.0.45 - Imagineering Edition (Ollama / Local AI)
+Version: 5.0.46 - Imagineering Edition (Ollama / Local AI)
 Date: 2026-12-05
+
+CHANGES IN v5.0.46 (2026-12-05) - PART NUMBER IN THE TREE NAME:
+
+Operator report: parts looked unnumbered, because the number was only in
+the tree's Description column.
+  * assign and revise now put the number at the front of the name, e.g.
+    "PRT-012 Bracket". An older number at the front is replaced.
 
 CHANGES IN v5.0.45 (2026-12-05) - THE PROJECT LOG STAYS ON:
 
@@ -788,7 +795,7 @@ NOTE: These are REFERENCE resources. AI should not create/modify library
 __Name__ = 'AI Bridge - Self-Learning & Self-Healing'
 __Comment__ = 'The AI Bridge: lets an external AI agent drive this FreeCAD session over a JSONL command channel, with a live activity view, learning store and local Ollama support'
 __Author__ = 'Imagineering'
-__Version__ = '5.0.45'
+__Version__ = '5.0.46'
 __Date__ = '2026-11-17'
 __License__ = 'MIT'
 __Web__ = ''
@@ -1424,7 +1431,7 @@ _self_healing = None
 
 class Config:
     """Production-ready configuration with safe defaults"""
-    VERSION = "5.0.45"  # SINGLE SOURCE OF TRUTH for the Bridge version
+    VERSION = "5.0.46"  # SINGLE SOURCE OF TRUTH for the Bridge version
     #                    user-facing string (TTS, GUI title, console banner)
     #                    derives from this. Bump ONLY here.
     #                    3.3.0: Imagineering GUI rebrand. Prev 3.2.0: self-learning
@@ -9199,8 +9206,16 @@ def _pn_props(obj):
     obj.setEditorMode('PartFingerprint', 2)
 
 
+_PN_LABEL_RE = re.compile(r'^[A-Z][A-Z0-9]{1,5}-\d{3,} ')
+
+
 def _pn_tag(obj):
+    # v5.0.46: the number also leads the tree name, because the operator
+    # could not see Label2 and read the model as unnumbered. Any older
+    # number at the front is replaced, so detach/renumber stays tidy.
     obj.Label2 = '%s v%s' % (obj.PartNumber, obj.PartVersion)
+    if obj.PartNumber and not obj.Label.startswith(obj.PartNumber + ' '):
+        obj.Label = obj.PartNumber + ' ' + _PN_LABEL_RE.sub('', obj.Label)
 
 
 def _pn_bump(ver, level='patch'):

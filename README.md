@@ -99,7 +99,7 @@ on another machine still answers `memory_recall()`.
 
 ## Install
 
-Copy `001_AI_Bridge_5.0.45.FCMacro` into your FreeCAD macro directory
+Copy `001_AI_Bridge_5.0.46.FCMacro` into your FreeCAD macro directory
 and run it. The I/O directory is created under FreeCAD's own per-version
 app-data path; nothing is written outside it unless you point the
 Locations tab somewhere else.
@@ -177,6 +177,9 @@ thread until it finishes. The watchdog reports the freeze; it cannot
 stop it.
 
 ## Changes
+
+**5.0.46** — Part numbers lead the tree name ("PRT-012 Bracket"), not only
+the Description column, so a numbered model reads as numbered.
 
 **5.0.45** — The project log stays on. A document's log state was saved,
 but nothing restarted the logger when the document was reopened or the
