@@ -1,10 +1,19 @@
 # -*- coding: utf-8 -*-
-__Version__ = '5.0.44'
+__Version__ = '5.0.45'
 """
 FreeCAD AI Bridge - Industrial Grade Edition
 Author: Imagineering (built with Claude Code)
-Version: 5.0.44 - Imagineering Edition (Ollama / Local AI)
+Version: 5.0.45 - Imagineering Edition (Ollama / Local AI)
 Date: 2026-12-05
+
+CHANGES IN v5.0.45 (2026-12-05) - THE PROJECT LOG STAYS ON:
+
+Operator report: the AI project log kept turning itself off.
+  * Cause: the document saved 'enabled', but nothing restarted the logger
+    when the document was reopened or the Bridge restarted.
+  * Every saved document now logs automatically on open, on first save and
+    when the Bridge starts. Only an explicit Pause or Stop in that document
+    keeps it off. FreeCAD.autolog_all() starts any that are missing.
 
 CHANGES IN v5.0.44 (2026-12-05) - EXAMPLE PART PREFIX IS NEUTRAL:
 
@@ -779,7 +788,7 @@ NOTE: These are REFERENCE resources. AI should not create/modify library
 __Name__ = 'AI Bridge - Self-Learning & Self-Healing'
 __Comment__ = 'The AI Bridge: lets an external AI agent drive this FreeCAD session over a JSONL command channel, with a live activity view, learning store and local Ollama support'
 __Author__ = 'Imagineering'
-__Version__ = '5.0.44'
+__Version__ = '5.0.45'
 __Date__ = '2026-11-17'
 __License__ = 'MIT'
 __Web__ = ''
@@ -1415,7 +1424,7 @@ _self_healing = None
 
 class Config:
     """Production-ready configuration with safe defaults"""
-    VERSION = "5.0.44"  # SINGLE SOURCE OF TRUTH for the Bridge version
+    VERSION = "5.0.45"  # SINGLE SOURCE OF TRUTH for the Bridge version
     #                    user-facing string (TTS, GUI title, console banner)
     #                    derives from this. Bump ONLY here.
     #                    3.3.0: Imagineering GUI rebrand. Prev 3.2.0: self-learning
@@ -13205,6 +13214,90 @@ def agent_start(doc=None):
     return start_for(doc)
 
 
+# ----------------------------------------------------------------------------
+# v5.0.45: the project log is ALWAYS ON for every saved document.
+#
+# Before this, the state was saved as 'enabled' but nothing started a logger
+# when a document was reopened or the Bridge restarted, so the log quietly
+# went dark after every close/reopen and the operator had to switch it back
+# on by hand. Now opening, saving or a Bridge start begins logging any saved
+# document, unless the operator explicitly paused or stopped it in THAT
+# document (a log object holding 'paused' or 'off'). A document with no log
+# object yet has never been opted out, so it logs.
+# ----------------------------------------------------------------------------
+def _autolog_opted_out(doc):
+    obj = log_object(doc)
+    if obj is None:
+        return False
+    return (getattr(obj, STATE_PROP, "") or "") in ("paused", "off")
+
+
+def autolog_doc(doc):
+    """Start logging doc if it is saved, not opted out and not already logged.
+    Returns 'started', 'running', 'unsaved', 'opted out' or an error text."""
+    try:
+        if doc is None or _SHUTTING_DOWN:
+            return "none"
+        if not getattr(doc, "FileName", ""):
+            return "unsaved"
+        if LOGS.get(doc.Name) is not None:
+            return "running"
+        if _autolog_opted_out(doc):
+            return "opted out"
+        write_state(doc, "enabled")
+        start_for(doc)
+        App.Console.PrintMessage("[AI_ProjectLog] logging %s automatically\n"
+                                 % doc.Label)
+        return "started"
+    except BaseException as e:
+        App.Console.PrintWarning("[AI_ProjectLog] could not start for %s: %s\n"
+                                 % (getattr(doc, "Name", "?"), e))
+        return "error: %s" % e
+
+
+def autolog_all():
+    return dict((n, autolog_doc(d)) for n, d in App.listDocuments().items())
+
+
+class _AutoLogObserver:
+    """Defers by one event-loop turn: starting a logger inside the restore
+    or save signal itself would re-enter the document mid-operation."""
+
+    def _later(self, doc):
+        name = doc.Name
+
+        def go():
+            d = App.listDocuments().get(name)
+            if d is not None:
+                autolog_doc(d)
+        try:
+            from PySide import QtCore as _QC
+            _QC.QTimer.singleShot(0, go)
+        except BaseException:
+            go()
+
+    def slotFinishRestoreDocument(self, doc):
+        self._later(doc)
+
+    def slotFinishSaveDocument(self, doc, filename):
+        if doc.Name not in LOGS:
+            self._later(doc)
+
+
+def install_autolog():
+    """One observer per FreeCAD session, replaced on a Bridge re-run."""
+    old = App.__dict__.get("_ai_bridge_autolog_observer")
+    if old is not None:
+        try:
+            App.removeDocumentObserver(old)
+        except BaseException:
+            pass
+    obs = _AutoLogObserver()
+    App.addDocumentObserver(obs)
+    App.__dict__["_ai_bridge_autolog_observer"] = obs
+    return autolog_all()
+
+
 def agent_stop(doc=None):
     doc = doc or App.ActiveDocument
     if doc is None:
@@ -18640,6 +18733,11 @@ if __name__ == '__main__':
     FreeCAD.__dict__['run_readiness_checks'] = run_readiness_checks
     FreeCAD.__dict__['part_numbers'] = part_numbers
     install_part_version_observer()
+    FreeCAD.__dict__['autolog_all'] = autolog_all
+    try:
+        QtCore.QTimer.singleShot(1500, install_autolog)
+    except Exception:
+        install_autolog()
     FreeCAD.__dict__['ensure_operator_toolbar'] = _ensure_operator_toolbar
     FreeCAD.__dict__['enforce_operator_prefs'] = _enforce_operator_prefs
     FreeCAD.__dict__['enforce_ui_layout'] = _enforce_ui_layout

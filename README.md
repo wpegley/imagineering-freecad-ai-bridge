@@ -99,7 +99,7 @@ on another machine still answers `memory_recall()`.
 
 ## Install
 
-Copy `001_AI_Bridge_5.0.44.FCMacro` into your FreeCAD macro directory
+Copy `001_AI_Bridge_5.0.45.FCMacro` into your FreeCAD macro directory
 and run it. The I/O directory is created under FreeCAD's own per-version
 app-data path; nothing is written outside it unless you point the
 Locations tab somewhere else.
@@ -177,6 +177,12 @@ thread until it finishes. The watchdog reports the freeze; it cannot
 stop it.
 
 ## Changes
+
+**5.0.45** — The project log stays on. A document's log state was saved,
+but nothing restarted the logger when the document was reopened or the
+Bridge restarted, so the log went quiet after every reopen. Every saved
+document now logs automatically on open, on first save and when the Bridge
+starts. Only an explicit Pause or Stop in that document keeps it off.
 
 **5.0.43 – 5.0.44** — Part numbers and part versions. The new command
 type `part_numbers` (actions `assign`, `check`, `revise`, `detach`, `list`)
