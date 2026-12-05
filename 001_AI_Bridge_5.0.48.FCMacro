@@ -1,10 +1,18 @@
 # -*- coding: utf-8 -*-
-__Version__ = '5.0.47'
+__Version__ = '5.0.48'
 """
 FreeCAD AI Bridge - Industrial Grade Edition
 Author: Imagineering (built with Claude Code)
-Version: 5.0.47 - Imagineering Edition (Ollama / Local AI)
+Version: 5.0.48 - Imagineering Edition (Ollama / Local AI)
 Date: 2026-12-05
+
+CHANGES IN v5.0.48 (2026-12-05) - LOG RESTARTS ON REOPEN, # NUMBERS:
+
+  * 5.0.45 waited for slotFinishRestoreDocument, which FreeCAD 26.3 never
+    sends to Python. Found by reopening the document with a probe observer.
+    The log now starts from the Created and Activate signals once loading
+    has finished, and the "(PRT)" prefix is put back on the title.
+  * Part numbers read "#12" in the tree and the BOM (operator request).
 
 CHANGES IN v5.0.47 (2026-12-05) - BOM SHEET, SHORT NUMBERS, ONE FILE:
 
@@ -812,7 +820,7 @@ NOTE: These are REFERENCE resources. AI should not create/modify library
 __Name__ = 'AI Bridge - Self-Learning & Self-Healing'
 __Comment__ = 'The AI Bridge: lets an external AI agent drive this FreeCAD session over a JSONL command channel, with a live activity view, learning store and local Ollama support'
 __Author__ = 'Imagineering'
-__Version__ = '5.0.47'
+__Version__ = '5.0.48'
 __Date__ = '2026-11-17'
 __License__ = 'MIT'
 __Web__ = ''
@@ -1448,7 +1456,7 @@ _self_healing = None
 
 class Config:
     """Production-ready configuration with safe defaults"""
-    VERSION = "5.0.47"  # SINGLE SOURCE OF TRUTH for the Bridge version
+    VERSION = "5.0.48"  # SINGLE SOURCE OF TRUTH for the Bridge version
     #                    user-facing string (TTS, GUI title, console banner)
     #                    derives from this. Bump ONLY here.
     #                    3.3.0: Imagineering GUI rebrand. Prev 3.2.0: self-learning
@@ -9436,13 +9444,14 @@ _PN_OLD_ITEM_RE = re.compile(r'^#\d+ ')
 
 
 def _pn_short(num):
-    """'LSR-012' -> '12'. The prefix is shown once, at the top, not on every part."""
+    """'LSR-012' -> '#12'. The prefix is shown once, at the top, not on every
+    part; the hash marks it as a number (operator request, v5.0.48)."""
     m = re.search(r'(\d+)$', num or '')
-    return str(int(m.group(1))) if m else (num or '')
+    return '#%d' % int(m.group(1)) if m else (num or '')
 
 
 def _pn_label(obj):
-    """'12 Name': the part number as a plain number, then the name.
+    """'#12 Name': the part number as a number, then the name.
 
     Older forms ('#12 ...', 'LSR-012 ...') are cleaned up. A leading number is
     only removed when it is this part's own number, so a name such as
@@ -9450,8 +9459,10 @@ def _pn_label(obj):
     """
     lab = _PN_LABEL_RE.sub('', _PN_OLD_ITEM_RE.sub('', obj.Label))
     short = _pn_short(obj.PartNumber)
-    if short and lab.startswith(short + ' '):
-        lab = lab[len(short) + 1:]
+    for old in (short, short.lstrip('#')):      # '#12 Name' or 5.0.47's '12 Name'
+        if old and lab.startswith(old + ' '):
+            lab = lab[len(old) + 1:]
+            break
     want = (short + ' ' + lab) if short else lab
     if obj.Label != want:
         obj.Label = want
@@ -9491,8 +9502,8 @@ def _pn_bom_read(doc):
         num = _pn_cell(sh, 'A%d' % r)
         if not num or _pn_cell(sh, 'C%d' % r) == 'TOTAL':
             break
-        if num.isdigit():
-            num = '%s-%03d' % (pre, int(num))
+        if num.lstrip('#').isdigit():
+            num = '%s-%03d' % (pre, int(num.lstrip('#')))
         rows[num] = {k: _pn_cell(sh, '%s%d' % (c, r)) for k, c in (
             ('version', 'B'), ('description', 'C'), ('qty', 'D'), ('source', 'E'),
             ('supplier', 'F'), ('each', 'G'), ('notes', 'I'), ('file', 'J'))}
@@ -9571,7 +9582,7 @@ def _pn_bom(doc, extras=None, costs=None):
         sh.setColumnWidth(c, w)
     for i, num in enumerate(order, 2):
         r = rows[num]
-        sh.set('A%d' % i, _pn_short(num))
+        sh.set('A%d' % i, _pn_text(_pn_short(num)))
         for c, k in (('B', 'version'), ('C', 'description'), ('E', 'source'),
                      ('F', 'supplier'), ('I', 'notes'), ('J', 'file'), ('K', 'objects')):
             sh.set('%s%d' % (c, i), _pn_text(r.get(k, '')))
@@ -9743,7 +9754,9 @@ def _readiness_part_numbers():
         sh = d.getObject(PN_BOM_SHEET)
         if (b['rows'], b2['rows']) != (3, 3):
             bad.append('BOM rows %s then %s, want 3 and 3' % (b['rows'], b2['rows']))
-        if d.A1.Label != '1 A1' or d.M.Label != '2 M' or not d.Label.endswith('(TST)'):
+        d.A1.Label = '1 A1'
+        part_numbers('bom', d)
+        if d.A1.Label != '#1 A1' or d.M.Label != '#2 M' or not d.Label.endswith('(TST)'):
             bad.append('tree names lack item numbers: %s, %s' % (d.A1.Label, d.M.Label))
         if abs(float(sh.get('BOM_Total')) - 12.5) > 1e-6:
             bad.append('BOM total %s, want 12.5 (cost kept, extra updated)' % sh.get('BOM_Total'))
@@ -13487,21 +13500,43 @@ def autolog_all():
 
 
 class _AutoLogObserver:
-    """Defers by one event-loop turn: starting a logger inside the restore
-    or save signal itself would re-enter the document mid-operation."""
+    """v5.0.48: FreeCAD 26.3 never delivers slotFinishRestoreDocument to a
+    Python observer (probed live: a reopen sends Deleted, Activate, Created,
+    Relabel, Activate - nothing else). So the log starts from Created and
+    Activate instead, waiting until the file has finished loading: the
+    document has a FileName and objects. A new empty document is left for
+    the save hook. The part-number prefix is put back on the title each
+    time, because FreeCAD resets the title to the file name on open."""
 
-    def _later(self, doc):
+    def _later(self, doc, tries=20):
         name = doc.Name
 
-        def go():
+        def go(left=tries):
             d = App.listDocuments().get(name)
-            if d is not None:
-                autolog_doc(d)
+            if d is None:
+                return
+            loaded = bool(getattr(d, 'FileName', '')) and len(d.Objects) > 0
+            if not loaded:
+                if left > 0:
+                    _QC.QTimer.singleShot(500, lambda: go(left - 1))
+                return
+            autolog_doc(d)
+            try:
+                _pn_prefix_on_doc(d)
+            except BaseException:
+                pass
         try:
             from PySide import QtCore as _QC
-            _QC.QTimer.singleShot(0, go)
+            _QC.QTimer.singleShot(500, go)
         except BaseException:
-            go()
+            pass
+
+    def slotCreatedDocument(self, doc):
+        self._later(doc)
+
+    def slotActivateDocument(self, doc):
+        if doc.Name not in LOGS:
+            self._later(doc, tries=4)
 
     def slotFinishRestoreDocument(self, doc):
         self._later(doc)
