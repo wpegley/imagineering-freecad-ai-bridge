@@ -99,7 +99,7 @@ on another machine still answers `memory_recall()`.
 
 ## Install
 
-Copy `001_AI_Bridge_5.0.42.FCMacro` into your FreeCAD macro directory
+Copy `001_AI_Bridge_5.0.44.FCMacro` into your FreeCAD macro directory
 and run it. The I/O directory is created under FreeCAD's own per-version
 app-data path; nothing is written outside it unless you point the
 Locations tab somewhere else.
@@ -177,6 +177,14 @@ thread until it finishes. The watchdog reports the freeze; it cannot
 stop it.
 
 ## Changes
+
+**5.0.43 – 5.0.44** — Part numbers and part versions. The new command
+type `part_numbers` (actions `assign`, `check`, `revise`, `detach`, `list`)
+gives every solid a number such as `PRT-001` and a version `1.0.00`.
+Identical solids share a number; a mirrored part gets its own. Saving bumps
+the version of any numbered part whose geometry changed. Numbers are stored
+on the objects and shown in the tree. Readiness check 11 runs the whole cycle
+on real parts in a throwaway document.
 
 **5.0.42** — The project log no longer freezes FreeCAD on large models.
 Starting, pausing or saving with the log on ran a full geometry check on

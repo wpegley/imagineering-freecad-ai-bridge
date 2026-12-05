@@ -1,10 +1,30 @@
 # -*- coding: utf-8 -*-
-__Version__ = '5.0.42'
+__Version__ = '5.0.44'
 """
 FreeCAD AI Bridge - Industrial Grade Edition
 Author: Imagineering (built with Claude Code)
-Version: 5.0.42 - Imagineering Edition (Ollama / Local AI)
-Date: 2026-12-03
+Version: 5.0.44 - Imagineering Edition (Ollama / Local AI)
+Date: 2026-12-05
+
+CHANGES IN v5.0.44 (2026-12-05) - EXAMPLE PART PREFIX IS NEUTRAL:
+
+  * Comments use PRT-001 as the example number. No code change.
+
+CHANGES IN v5.0.43 (2026-12-05) - PART NUMBERS AND PART VERSIONS:
+======================================
+Operator request: parts in a document had no numbers and no versions.
+  * New command type 'part_numbers' with "action": assign, check, revise,
+    detach or list. Also FreeCAD.part_numbers(action, ...) in the console.
+  * Identical solids share one number (PRT-001); a mirrored part gets its own.
+    Numbers are never reused.
+  * Versions are X.Y.ZZ. A save bumps ZZ on every part whose geometry changed
+    since its version was given. One odd copy is reported, not bumped.
+  * Stored on the objects (group "Part Number"), shown in the tree's
+    Description column, with one history line per version.
+  * New readiness check 11 "Part numbers": numbers, moves, mirrors and changes
+    real parts in a throwaway document.
+  * Known limit: a mirrored part whose faces balance perfectly about its
+    centre (a left-hand screw thread) can share a number with its twin.
 
 CHANGES IN v5.0.42 (2026-12-03) - THE PROJECT LOG NO LONGER FREEZES FREECAD:
 ======================================
@@ -759,7 +779,7 @@ NOTE: These are REFERENCE resources. AI should not create/modify library
 __Name__ = 'AI Bridge - Self-Learning & Self-Healing'
 __Comment__ = 'The AI Bridge: lets an external AI agent drive this FreeCAD session over a JSONL command channel, with a live activity view, learning store and local Ollama support'
 __Author__ = 'Imagineering'
-__Version__ = '5.0.42'
+__Version__ = '5.0.44'
 __Date__ = '2026-11-17'
 __License__ = 'MIT'
 __Web__ = ''
@@ -1395,7 +1415,7 @@ _self_healing = None
 
 class Config:
     """Production-ready configuration with safe defaults"""
-    VERSION = "5.0.42"  # SINGLE SOURCE OF TRUTH for the Bridge version
+    VERSION = "5.0.44"  # SINGLE SOURCE OF TRUTH for the Bridge version
     #                    user-facing string (TTS, GUI title, console banner)
     #                    derives from this. Bump ONLY here.
     #                    3.3.0: Imagineering GUI rebrand. Prev 3.2.0: self-learning
@@ -6128,6 +6148,9 @@ def process_ai_commands():
                                 'note': ('Read context_file before sending commands. '
                                          'Report Bridge faults with '
                                          '{"type":"report_issue","issue":...,"fix":...}. '
+                                         'Number new parts with {"type":"part_numbers",'
+                                         '"action":"assign","prefix":"ABC"}; changed '
+                                         'parts are bumped on save. '
                                          'Include this context_hash on every command; '
                                          'a changed hash means the knowledge base moved '
                                          'and you must re-register.')
@@ -6142,7 +6165,8 @@ def process_ai_commands():
                         continue
 
                     if (Config.REQUIRE_AGENT_REGISTRATION
-                            and command_type in ('execute', 'run_macro', 'reload_document')):
+                            and command_type in ('execute', 'run_macro', 'reload_document',
+                                                 'part_numbers')):
                         _ctx_hash = get_bridge_context_hash()
                         if not _state.is_agent_registered(agent_id, _ctx_hash):
                             reject = {
@@ -6471,6 +6495,25 @@ def process_ai_commands():
                         resp = {'type': 'reload_result', 'command_id': command_id,
                                 'status': 'ok' if rr.get('ok') else 'error',
                                 'result': rr, 'timestamp': datetime.now().isoformat()}
+                        if agent_id:
+                            resp['agent_id'] = agent_id
+                        with _result_buffer_lock:
+                            _result_buffer.append(resp)
+
+                    elif command_type == 'part_numbers':
+                        # v5.0.43: part numbers and versions
+                        try:
+                            pr = part_numbers(
+                                **{k: command_data[k] for k in
+                                   ('action', 'doc', 'objects', 'prefix', 'source',
+                                    'description', 'note', 'level')
+                                   if command_data.get(k) is not None})
+                            ok_ = True
+                        except Exception as e:
+                            pr, ok_ = {'error': str(e)}, False
+                        resp = {'type': 'part_numbers_result', 'command_id': command_id,
+                                'status': 'ok' if ok_ else 'error',
+                                'result': pr, 'timestamp': datetime.now().isoformat()}
                         if agent_id:
                             resp['agent_id'] = agent_id
                         with _result_buffer_lock:
@@ -9018,9 +9061,9 @@ def run_comprehensive_self_test():
 # v5.0.32: the verbs process_ai_commands() dispatches. Named in the
 # unknown_verb reply so a caller can correct itself. Keep in step with the
 # if/elif chain on command_type.
-_KNOWN_COMMAND_TYPES = ('hello', 'execute', 'run_macro', 'ping', 'query_selection',
+_KNOWN_COMMAND_TYPES = ('hello', 'part_numbers', 'execute', 'run_macro', 'ping', 'query_selection',
                         'query_report', 'query_notifications', 'system_test',
-                        'correct_command')
+                        'correct_command', 'reload_document', 'report_issue')
 
 
 def _tail_lines(path, max_bytes=1024 * 1024):
@@ -9034,6 +9077,447 @@ def _tail_lines(path, max_bytes=1024 * 1024):
     if size > max_bytes and lines:
         lines = lines[1:]          # first line is probably cut
     return lines
+
+
+# ============================================================
+# PART NUMBERS AND PART VERSIONS (v5.0.43)
+# ============================================================
+# Every solid can carry a part number (PRT-001) and a version (1.0.00).
+# Identical shapes share one number. A save compares each numbered shape with
+# the one its version was given to, and bumps the version if it has changed.
+# Everything is stored on the objects, so it travels inside the FCStd file.
+
+PN_GROUP = "Part Number"
+PN_SAVE_BUDGET_S = 5.0
+PN_SOURCES = ('print', 'buy', 'cut', 'reference', '')
+_PN_CACHE = {}
+_PN_DIRTY = {}      # document name -> objects whose Shape was set since the last save
+_PN_SKIP_TYPES = ('App::Part', 'App::DocumentObjectGroup', 'App::Link',
+                  'App::LinkGroup', 'Assembly::AssemblyObject')
+
+
+def _pn_fingerprint(shape):
+    """Numbers that do not change when a part is moved or turned, but do when
+    its geometry changes. The last one changes sign for a mirrored part, so
+    left- and right-hand parts get different numbers."""
+    faces = shape.Faces
+    vol = sum(s.Volume for s in shape.Solids)
+    if not faces or not shape.Solids:
+        return None
+    c = App.Vector()
+    for s in shape.Solids:
+        c = c + s.CenterOfMass * s.Volume
+    c = c * (1.0 / vol) if vol else c
+    rows = [(f.Area, f.CenterOfMass - c) for f in faces]
+    area = sum(a for a, _ in rows)
+    m2 = sum(a * r.Length ** 2 for a, r in rows) / area
+    m4 = sum(a * r.Length ** 4 for a, r in rows) / area
+    rad = max(math.sqrt(m2), 1e-9)
+    v = []
+    for p in (0, 2, 4):
+        q = App.Vector()
+        for a, r in rows:
+            q = q + r * (a * (r.Length / rad) ** p)
+        v.append(q * (1.0 / (area * rad)))
+    hand = v[0].cross(v[1]).dot(v[2])
+    if abs(hand) < 1e-7:
+        hand = 0.0
+    edges = sum(e.Length for e in shape.Edges)
+    return [len(shape.Solids), len(faces), len(shape.Edges),
+            vol, area, edges, m2, m4, hand]
+
+
+def _pn_same(a, b):
+    if not a or not b or len(a) != len(b) or a[:3] != b[:3]:
+        return False
+    if any(abs(x - y) > 1e-5 * max(abs(x), abs(y), 1e-3)
+           for x, y in zip(a[3:8], b[3:8])):
+        return False
+    return abs(a[8] - b[8]) <= max(1e-6, 1e-3 * abs(a[8]))
+
+
+def _pn_shape_print(obj):
+    """Fingerprint of the object, cached until FreeCAD swaps its shape."""
+    sh = obj.Shape
+    key = (obj.Document.Name, obj.Name)
+    tag = sh.hashCode()
+    hit = _PN_CACHE.get(key)
+    if hit is not None and hit[0] == tag and hit[1].isSame(sh):
+        return hit[2]
+    fp = _pn_fingerprint(sh)
+    _PN_CACHE[key] = (tag, sh, fp)
+    return fp
+
+
+def _pn_candidates(doc):
+    out = []
+    for o in doc.Objects:
+        try:
+            if o.TypeId in _PN_SKIP_TYPES or 'Shape' not in o.PropertiesList:
+                continue
+            if o.TypeId.startswith('PartDesign::') and o.TypeId != 'PartDesign::Body':
+                continue
+            if o.Shape.isNull() or not o.Shape.Solids:
+                continue
+            # raw material of a boolean or a body is not a part of its own
+            used = False
+            for p in o.InList:
+                if (p.TypeId not in _PN_SKIP_TYPES and 'Shape' in p.PropertiesList):
+                    used = True
+                    break
+            if not used:
+                out.append(o)
+        except Exception:
+            continue
+    return out
+
+
+def _pn_numbered(doc):
+    return [o for o in doc.Objects if getattr(o, 'PartNumber', '')]
+
+
+def _pn_props(obj):
+    have = obj.PropertiesList
+    for typ, name, tip in (
+            ('App::PropertyString', 'PartNumber', 'Identical parts share one number'),
+            ('App::PropertyString', 'PartVersion', 'Goes up when the geometry changes'),
+            ('App::PropertyString', 'PartDescription', 'What the part is'),
+            ('App::PropertyString', 'PartSource', 'print, buy, cut or reference'),
+            ('App::PropertyString', 'PartFingerprint', 'The geometry this version belongs to'),
+            ('App::PropertyStringList', 'PartHistory', 'One line per version')):
+        if name not in have:
+            obj.addProperty(typ, name, PN_GROUP, tip)
+    obj.setEditorMode('PartFingerprint', 2)
+
+
+def _pn_tag(obj):
+    obj.Label2 = '%s v%s' % (obj.PartNumber, obj.PartVersion)
+
+
+def _pn_bump(ver, level='patch'):
+    try:
+        x, y, z = [int(q) for q in ver.split('.')]
+    except Exception:
+        raise ValueError("PartVersion %r is not X.Y.ZZ" % ver)
+    if level == 'major':
+        return '%d.0.00' % (x + 1)
+    if level == 'minor':
+        return '%d.%d.00' % (x, y + 1)
+    if level != 'patch':
+        raise ValueError("level must be patch, minor or major, not %r" % level)
+    return '%d.%d.%02d' % (x, y, z + 1)
+
+
+def _pn_stamp(obj, ver, fp, note):
+    obj.PartVersion = ver
+    obj.PartFingerprint = json.dumps(fp)
+    obj.PartHistory = list(obj.PartHistory) + [
+        '%s  %s  %s' % (ver, datetime.now().strftime('%Y-%m-%d'), note)]
+    _pn_tag(obj)
+
+
+def _pn_objects(doc, names):
+    out = []
+    for n in names:
+        o = doc.getObject(n)
+        if o is None:
+            hits = doc.getObjectsByLabel(n)
+            o = hits[0] if len(hits) == 1 else None
+        if o is None:
+            raise ValueError("No single object named or labelled %r" % n)
+        out.append(o)
+    return out
+
+
+def _pn_assign(doc, names=None, prefix=None, source=None, description=None):
+    """Number everything that has no number yet. Never renumbers a part."""
+    if source is not None and source not in PN_SOURCES:
+        raise ValueError('source must be one of %s' % ', '.join(PN_SOURCES[:-1]))
+    objs = _pn_objects(doc, names) if names else _pn_candidates(doc)
+    if 'PartNumberPrefix' not in doc.PropertiesList:
+        doc.addProperty('App::PropertyString', 'PartNumberPrefix', PN_GROUP,
+                        'Start of every part number in this document')
+        doc.addProperty('App::PropertyInteger', 'PartNumberLast', PN_GROUP,
+                        'Highest number used. Numbers are never reused')
+    if prefix:
+        if not re.match(r'^[A-Za-z0-9_-]{1,12}$', prefix):
+            raise ValueError('prefix: 1 to 12 letters, digits, - or _')
+        doc.PartNumberPrefix = prefix
+    pre = doc.PartNumberPrefix or 'PRT'
+    doc.PartNumberPrefix = pre
+    known = []
+    for o in _pn_numbered(doc):
+        try:
+            known.append((json.loads(o.PartFingerprint), o))
+        except Exception:
+            continue
+    new, joined, skipped = [], [], []
+    for o in objs:
+        if getattr(o, 'PartNumber', ''):
+            if source is not None:
+                o.PartSource = source
+            if description is not None:
+                o.PartDescription = description
+            continue
+        fp = _pn_shape_print(o)
+        if fp is None:
+            skipped.append(o.Name)
+            continue
+        twin = next((k for f, k in known if _pn_same(f, fp)), None)
+        _pn_props(o)
+        if twin is not None:
+            o.PartNumber = twin.PartNumber
+            o.PartSource = twin.PartSource
+            o.PartDescription = twin.PartDescription
+            o.PartVersion = twin.PartVersion
+            o.PartFingerprint = twin.PartFingerprint
+            o.PartHistory = twin.PartHistory
+            _pn_tag(o)
+            joined.append(o.Name)
+        else:
+            doc.PartNumberLast = doc.PartNumberLast + 1
+            o.PartNumber = '%s-%03d' % (pre, doc.PartNumberLast)
+            o.PartDescription = description if description is not None else o.Label
+            o.PartSource = source or ''
+            _pn_stamp(o, '1.0.00', fp, 'First numbered')
+            new.append(o.PartNumber)
+        if source is not None:
+            o.PartSource = source
+        if description is not None:
+            o.PartDescription = description
+        known.append((fp, o))
+    return {'new_numbers': new, 'joined_existing': joined, 'skipped': skipped}
+
+
+def _pn_groups(doc):
+    g = {}
+    for o in _pn_numbered(doc):
+        g.setdefault(o.PartNumber, []).append(o)
+    return g
+
+
+def _pn_check(doc, budget_s=None, touched=None):
+    """Compare every numbered part with the geometry its version stands for.
+    touched limits the work to parts with a copy named in it. Reference parts
+    (a workpiece, a chain that changes length as it moves) have no version
+    to keep, so they are left out."""
+    t0 = time.time()
+    changed, mixed, unchecked = {}, {}, 0
+    for num, objs in sorted(_pn_groups(doc).items()):
+        if objs[0].PartSource == 'reference':
+            continue
+        if touched is not None and not any(o.Name in touched for o in objs):
+            continue
+        diff, same, seen = [], [], []
+        for o in objs:
+            if touched is not None and o.Name not in touched:
+                same.append(o.Name)
+                continue
+            if budget_s is not None and time.time() - t0 > budget_s:
+                unchecked += 1
+                continue
+            fp = _pn_shape_print(o)
+            seen.append(fp)
+            try:
+                old = json.loads(o.PartFingerprint)
+            except Exception:
+                old = None
+            (same if _pn_same(old, fp) else diff).append(o.Name)
+        if not diff:
+            continue
+        if same or not all(_pn_same(seen[0], f) for f in seen) or len(seen) < len(objs):
+            mixed[num] = diff
+        else:
+            changed[num] = diff
+    bare = [o.Name for o in _pn_candidates(doc) if not getattr(o, 'PartNumber', '')]
+    return {'changed': changed, 'mixed': mixed, 'unnumbered': bare,
+            'unchecked': unchecked}
+
+
+def _pn_revise(doc, names=None, note='Geometry changed', level='patch', budget_s=None,
+               touched=None):
+    """Bump changed parts (names=None) or the named parts, all copies at once."""
+    rep = _pn_check(doc, budget_s, touched)
+    groups = _pn_groups(doc)
+    if names:
+        nums = sorted({n if n in groups else
+                       getattr(_pn_objects(doc, [n])[0], 'PartNumber', '') for n in names})
+        if '' in nums:
+            raise ValueError('A named part has no part number yet. Use assign first')
+        clash = [n for n in nums if n in rep['mixed']]
+        if clash:
+            raise ValueError('Copies of %s no longer match each other. Make them '
+                             'the same, or use detach on the odd ones' % ', '.join(clash))
+    else:
+        nums = sorted(rep['changed'])
+    done = {}
+    for num in nums:
+        objs = groups[num]
+        old = objs[0].PartVersion
+        ver = _pn_bump(old, level)
+        for o in objs:
+            _pn_stamp(o, ver, _pn_shape_print(o), note)
+        done[num] = '%s -> %s' % (old, ver)
+    return {'revised': done, 'mixed': rep['mixed'], 'unchecked': rep['unchecked'],
+            'unnumbered': len(rep['unnumbered'])}
+
+
+def _pn_detach(doc, names):
+    """Give odd copies a number of their own."""
+    objs = _pn_objects(doc, names)
+    for o in objs:
+        if getattr(o, 'PartNumber', ''):
+            o.PartNumber = ''
+            o.PartHistory = []
+    return _pn_assign(doc, [o.Name for o in objs])
+
+
+def _pn_list(doc):
+    rows = []
+    for num, objs in sorted(_pn_groups(doc).items()):
+        o = objs[0]
+        rows.append({'number': num, 'version': o.PartVersion, 'qty': len(objs),
+                     'description': o.PartDescription, 'source': o.PartSource,
+                     'objects': [q.Name for q in objs]})
+    return {'parts': rows, 'count': len(rows)}
+
+
+def part_numbers(action='list', doc=None, objects=None, prefix=None, source=None,
+                 description=None, note='Geometry changed', level='patch'):
+    """Part numbers and versions for a document (the active one by default).
+
+    assign  number every solid that has none; identical solids share a number
+    check   report parts whose geometry no longer matches their version
+    revise  bump changed parts, or the named objects/numbers (note, level)
+    detach  give named copies a number of their own
+    list    the parts, with version, quantity and source
+    """
+    if isinstance(doc, str):
+        doc = App.getDocument(doc)
+    doc = doc or App.ActiveDocument
+    if doc is None:
+        raise ValueError('No active document')
+    if action == 'list':
+        return _pn_list(doc)
+    if action == 'check':
+        return _pn_check(doc)
+    if action not in ('assign', 'revise', 'detach'):
+        raise ValueError('action must be assign, check, revise, detach or list')
+    doc.openTransaction('Part numbers: %s' % action)
+    try:
+        if action == 'assign':
+            r = _pn_assign(doc, objects, prefix, source, description)
+        elif action == 'revise':
+            r = _pn_revise(doc, objects, note, level)
+        else:
+            if not objects:
+                raise ValueError('detach needs objects')
+            r = _pn_detach(doc, objects)
+        doc.commitTransaction()
+        return r
+    except Exception:
+        doc.abortTransaction()
+        raise
+
+
+class _PartVersionObserver:
+    """Bumps changed parts just before a save, so the file on disk never holds
+    new geometry under an old version."""
+
+    def slotChangedObject(self, obj, prop):
+        if prop == 'Shape':
+            try:
+                _PN_DIRTY.setdefault(obj.Document.Name, set()).add(obj.Name)
+            except Exception:
+                pass
+
+    def slotFinishRestoreDocument(self, doc):
+        _PN_DIRTY.pop(doc.Name, None)       # loading a file is not a change
+
+    def slotStartSaveDocument(self, doc, filename):
+        try:
+            touched = _PN_DIRTY.get(doc.Name)
+            if not touched or not _pn_numbered(doc):
+                return
+            r = _pn_revise(doc, note='Geometry changed (bumped on save)',
+                           budget_s=PN_SAVE_BUDGET_S, touched=touched)
+            keep = set()
+            for names in r['mixed'].values():
+                keep.update(names)
+            if not r['unchecked']:
+                _PN_DIRTY[doc.Name] = keep
+            for num, step in r['revised'].items():
+                App.Console.PrintMessage('[PARTS] %s %s\n' % (num, step))
+            for num, names in r['mixed'].items():
+                App.Console.PrintWarning(
+                    '[PARTS] %s: %s no longer matches the other copies. Version '
+                    'not changed.\n' % (num, ', '.join(names)))
+            if r['unchecked']:
+                App.Console.PrintWarning('[PARTS] %d part(s) not checked: out of time\n'
+                                         % r['unchecked'])
+        except Exception as e:
+            App.Console.PrintWarning('[PARTS] Version check failed: %s\n' % e)
+            log_bridge_issue('part_version_check_failed', e)
+
+    def slotDeletedDocument(self, doc):
+        _PN_DIRTY.pop(doc.Name, None)
+        for k in [k for k in _PN_CACHE if k[0] == doc.Name]:
+            _PN_CACHE.pop(k, None)
+
+
+def install_part_version_observer():
+    """One observer per FreeCAD session, also after a Bridge restart."""
+    old = App.__dict__.get('_ai_bridge_part_observer')
+    if old is not None:
+        try:
+            App.removeDocumentObserver(old)
+        except Exception:
+            pass
+    obs = _PartVersionObserver()
+    App.addDocumentObserver(obs)
+    App.__dict__['_ai_bridge_part_observer'] = obs
+
+
+def _readiness_part_numbers():
+    """Real parts in a throwaway document. Returns a list of faults."""
+    import Part as _P
+    active = App.ActiveDocument.Name if App.ActiveDocument else None
+    d = App.newDocument('PartNumberSelfTest', hidden=True, temp=True)
+    bad = []
+    try:
+        def blob(side=1, hole=3):
+            s = _P.makeBox(30, 20, 10).fuse(_P.makeBox(5, 4, 8, App.Vector(2, 1, 10)))
+            s = s.cut(_P.makeCylinder(hole, 40, App.Vector(20, 13, -5)))
+            return s if side > 0 else s.mirror(App.Vector(), App.Vector(1, 0, 0))
+        for n, s in (('A1', blob()), ('A2', blob()), ('M', blob(-1))):
+            d.addObject('Part::Feature', n).Shape = s
+        d.A2.Placement = App.Placement(App.Vector(90, 40, 7),
+                                       App.Rotation(App.Vector(1, 2, 3), 77))
+        part_numbers('assign', d, prefix='TST')
+        if d.A1.PartNumber != d.A2.PartNumber:
+            bad.append('a moved copy got its own number')
+        if d.A1.PartNumber == d.M.PartNumber:
+            bad.append('a mirrored part shares a number')
+        if part_numbers('revise', d)['revised']:
+            bad.append('an unchanged part was bumped')
+        d.A1.Shape = blob(1, 3.05)
+        if d.A1.PartNumber not in part_numbers('check', d)['mixed']:
+            bad.append('one changed copy was not reported')
+        pl = d.A2.Placement
+        d.A2.Shape = blob(1, 3.05)
+        d.A2.Placement = pl
+        part_numbers('revise', d)
+        if (d.A1.PartVersion, d.A2.PartVersion, d.M.PartVersion) != (
+                '1.0.01', '1.0.01', '1.0.00'):
+            bad.append('versions after a change are %s, %s, %s' % (
+                d.A1.PartVersion, d.A2.PartVersion, d.M.PartVersion))
+        if App.__dict__.get('_ai_bridge_part_observer') is None:
+            bad.append('the save hook is not installed')
+    finally:
+        App.closeDocument(d.Name)
+        if active:
+            App.setActiveDocument(active)
+    return bad
 
 
 def _readiness_ping_roundtrip(timeout_s=3.0):
@@ -9308,6 +9792,17 @@ def run_readiness_checks():
                 % (len(must_pass), len(must_block)))
     except Exception as e:
         add('FAIL', 'Security filter', 'Check raised: %s' % e)
+
+    # 11. Part numbers (v5.0.43) - real parts in a throwaway document.
+    try:
+        bad = _readiness_part_numbers()
+        if bad:
+            add('FAIL', 'Part numbers', '; '.join(bad))
+        else:
+            add('OK', 'Part numbers', 'Copies share a number, a mirrored part does not, '
+                'a changed part is bumped')
+    except Exception as e:
+        add('FAIL', 'Part numbers', 'Check raised: %s' % e)
 
     return checks
 
@@ -18143,6 +18638,8 @@ if __name__ == '__main__':
     FreeCAD.__dict__['get_ai_file_paths'] = get_ai_file_paths
     FreeCAD.__dict__['print_ai_file_paths'] = print_ai_file_paths
     FreeCAD.__dict__['run_readiness_checks'] = run_readiness_checks
+    FreeCAD.__dict__['part_numbers'] = part_numbers
+    install_part_version_observer()
     FreeCAD.__dict__['ensure_operator_toolbar'] = _ensure_operator_toolbar
     FreeCAD.__dict__['enforce_operator_prefs'] = _enforce_operator_prefs
     FreeCAD.__dict__['enforce_ui_layout'] = _enforce_ui_layout
